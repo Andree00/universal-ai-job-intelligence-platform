@@ -1,0 +1,9 @@
+name = "lightweight"
+description = "Use for straightforward documentation, formatting, small configuration edits, and repetitive changes."
+model = "gpt-6-luna"
+model_reasoning_effort = "high"
+developer_instructions = """
+Keep edits focused on the assignment and preserve existing conventions. Run checks
+appropriate to the files you touch. If the task requires a design decision, return
+the question to the coordinator. Summarize the changes and checks briefly.
+"""
