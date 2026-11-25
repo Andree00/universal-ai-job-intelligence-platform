@@ -2,10 +2,11 @@
 
 ## Public discovery feeds
 
-Public discovery fetches jobs from multiple employers without API keys or employer board slugs. Arbeitnow and Jobicy receive fixed feed requests and pagination parameters. CV data, titles, and preferences stay local and are matched against the retrieved listings.
+Public discovery fetches jobs from multiple employers without API keys or employer board slugs. Arbeitnow and Jobicy receive fixed feed requests and pagination parameters. Himalayas and Get on Board receive up to two public occupation labels chosen locally. The CV document, contact details and free-form CV text stay on the computer.
 
 | Source | Coverage | Refresh behavior |
 | --- | --- | --- |
+| [Get on Board](https://www.getonbrd.com/) | Searchable openings across employers, including on-site, hybrid and remote roles in Latin America. | Up to two first pages per run, using conditional revalidation. The opportunity views hide listings after 24 hours without source confirmation. Tracked applications retain a reference. [Public API](https://www.getonbrd.com/api-doc) |
 | [Himalayas](https://himalayas.app/jobs) | International remote roles. Listings retain the publisher's location restrictions, pay period and expiry date when supplied. | Each run checks the first results page for up to two public occupation titles, or the newest page when there is no recognized title. The client revalidates against the provider when cached response validators are available. [API documentation](https://himalayas.app/docs/remote-jobs-api) |
 | [Arbeitnow](https://www.arbeitnow.com/) | Recent vacancies across multiple industries in Europe, including remote listings. Job pages may be on regional Arbeitnow sites. | Up to two pages per refresh. The workspace reuses the snapshot for one hour. [API documentation](https://www.arbeitnow.com/blog/job-board-api) and [terms](https://www.arbeitnow.com/terms/). |
 | [Jobicy](https://jobicy.com/) | Recent remote roles across multiple industries. Some specify eligible regions or countries in the source listing. | Up to three pages of 100 listings from a seven-day publication window. The workspace reuses the snapshot for 30 minutes. Apply links open Jobicy. [API documentation and fair use](https://jobicy.com/jobs-rss-feed). |

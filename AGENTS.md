@@ -28,6 +28,8 @@ unavailable, explain the limitation and suggest the role's model for manual sele
 
 ## Project conventions
 
+- Commit and push each verified project milestone to the configured private Git remote. Verify the remote branch matches the local commit. Keep private workspace data, local credentials and generated reports out of Git.
+
 - Keep the first deployment a private, single-user local Streamlit application. Preserve local-first processing and do not enable external AI unless explicitly configured and consented to in the UI.
 - Keep source, eligibility and salary claims evidence-based. Preserve unknowns for human review; model output is advisory and user-reviewed.
 - Store workspace data outside the checkout by default. Treat CVs, application records, backups, exports and downloaded reports as sensitive; the workspace owner controls their retention and deletion.

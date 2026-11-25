@@ -315,8 +315,20 @@ class Store:
                 ORDER BY j.id DESC""")
             result = []
             stamp = now()
+            refresh_cutoff = (datetime.now(UTC) - timedelta(hours=24)).isoformat(timespec="seconds")
             for r in rows:
                 job_data = json.loads(r["data"])
+                stale = job_data["source"] == "Get on Board" and not any(
+                    ref["source"] == "Get on Board"
+                    and ref["source_id"] == job_data["source_id"]
+                    and ref["last_seen"] > refresh_cutoff
+                    for ref in sources[r["id"]]
+                )
+                if stale:
+                    if not include_expired or not r["app"]:
+                        continue
+                    job_data = {k: job_data[k] for k in ("source", "source_id", "url", "source_url")}
+                    job_data.update(title="Listing awaiting refresh", employer="Get on Board", description="")
                 expired = (
                     job_data.get("source") == "Himalayas"
                     and job_data.get("deadline")
@@ -325,7 +337,7 @@ class Store:
                 if expired and not include_expired:
                     continue
                 app = json.loads(r["app"] or "{}")
-                current = r["fingerprint"] == hashlib.sha256(r["data"].encode()).hexdigest()
+                current = not stale and r["fingerprint"] == hashlib.sha256(r["data"].encode()).hexdigest()
                 fields = json.loads(r["reviewed"] or "{}") if current else {}
                 result.append(
                     {
@@ -333,13 +345,17 @@ class Store:
                         **fields,
                         "review_current": current,
                         "reviewed_at": r["reviewed_at"],
-                        "review_evidence": r["evidence"],
+                        "review_evidence": None if stale else r["evidence"],
                         "source_fingerprint": hashlib.sha256(r["data"].encode()).hexdigest(),
                         "id": r["id"],
                         "first_seen": r["first_seen"],
                         "last_seen": r["last_seen"],
                         "last_verified": verified.get(r["id"]),
-                        "lifecycle": "Confirmed Closed" if expired else r["lifecycle"],
+                        "lifecycle": "Confirmed Closed"
+                        if expired
+                        else "Unverified"
+                        if stale
+                        else r["lifecycle"],
                         "sources": sources[r["id"]],
                         "application": app,
                         "status": app.get("status", "Discovered"),

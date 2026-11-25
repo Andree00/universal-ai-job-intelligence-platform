@@ -1,5 +1,15 @@
 # Project status
 
+## CV-first discovery update · 2026-11-26
+
+- Upload or paste a résumé in CV Profile and choose **Save CV**. The saved version becomes active immediately. Both structured fields and literal professional phrases can guide a search. A profile name, preferences and employer boards are optional.
+- **Run research now** checks Arbeitnow, Jobicy, Himalayas and Get on Board automatically. The latter two services accept public occupation labels. All results retain provider attribution. Feed reuse and online checks are distinguished in Research History.
+- Target and benchmark currencies are searchable by official name or code using the SIX ISO 4217 publication. The bundled list works offline.
+- Verification covered 68 tests, Ruff lint and formatting, and package dependency checks. A real Chrome upload and CV-only research run in a temporary workspace scanned 920 listings and found 19 matches across four source attempts. Get on Board returned zero for that accounting search. A separate live query returned remote, hybrid and on-site Get on Board postings. Typing **rupiah** in Chrome filtered the currency list and saved IDR after form submission.
+- Git checkpoints are pushed to the configured private remote at each verified milestone. Refresh source adapters and currency data as publishers change their feeds.
+
+## Initial release
+
 **Checkpoint:** local single-user release, 2026-11-25. The current implementation and validation summary are captured here so work can resume without repeating completed checks. See [release tasks](TASKS.md) for outstanding items.
 
 ## Delivered areas

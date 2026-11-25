@@ -6,13 +6,17 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import himalayas, public_feeds, sources
+from . import getonboard, himalayas, public_feeds, sources
 from .intelligence import assess, generate_queries, matches_search
 from .notifications import KINDS, new_alert_kind
 from .reports import csv_zip, report_groups, xlsx_bytes
 from .store import encode, now
 
-PUBLIC_SOURCES = {**public_feeds.PUBLIC_LINKS, "Himalayas": himalayas.HOME}
+PUBLIC_SOURCES = {
+    **public_feeds.PUBLIC_LINKS,
+    "Himalayas": himalayas.HOME,
+    getonboard.SOURCE: getonboard.HOME,
+}
 
 
 def _summary(trigger, queries, boards):
@@ -133,6 +137,8 @@ def discover(store, *, trigger="manual", only_if_due=False):
                         before = budget.requests_used
                         if source == "Himalayas":
                             jobs = himalayas.collect(store, queries)
+                        elif source == getonboard.SOURCE:
+                            jobs = getonboard.collect(store, queries)
                         elif source in public_feeds.AUTO_SOURCES:
                             jobs = public_feeds.collect_public(source, store)
                         else:
