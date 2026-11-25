@@ -6,11 +6,13 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import sources
+from . import himalayas, public_feeds, sources
 from .intelligence import assess, generate_queries, matches_search
 from .notifications import KINDS, new_alert_kind
 from .reports import csv_zip, report_groups, xlsx_bytes
 from .store import encode, now
+
+PUBLIC_SOURCES = {**public_feeds.PUBLIC_LINKS, "Himalayas": himalayas.HOME}
 
 
 def _summary(trigger, queries, boards):
@@ -59,7 +61,7 @@ def _alert(db, job_id, kind, message, key):
     )
 
 
-def _save_board(store, run_id, summary, source, board, jobs, prefs, profile, manual=False):
+def _save_board(store, run_id, summary, source, board, jobs, prefs, profile, manual=False, access=None):
     stamp = now()
     counts = {
         "source": source,
@@ -71,6 +73,8 @@ def _save_board(store, run_id, summary, source, board, jobs, prefs, profile, man
         "error": "",
     }
     ids = []
+    if access:
+        counts["access"] = access
     with store.connection(True) as db:
         known = {
             r[0]
@@ -112,25 +116,34 @@ def discover(store, *, trigger="manual", only_if_due=False):
         if only_if_due and not scheduled_due(store, prefs):
             return {"status": "Skipped", "errors": []}
         boards = prefs["boards"]
+        targets = [*boards, *({"source": source, "board": ""} for source in PUBLIC_SOURCES)]
         queries = generate_queries(profile, prefs)
         summary = _summary(trigger, queries, boards)
         run_id = _start(store, summary)
         effective = {**prefs, "queries": queries}
         try:
-            if not boards:
-                raise ValueError("Configure at least one employer board in Settings.")
             with sources.request_budget(
                 int(prefs.get("max_requests", 60)),
                 int(prefs.get("max_runtime_seconds", 180)),
                 int(prefs.get("max_attempts", 3)),
             ) as budget:
-                for board in boards:
+                for board in targets:
                     source, slug = board["source"], board["board"]
                     try:
-                        jobs = sources.collect(source, slug)
-                        _save_board(store, run_id, summary, source, slug, jobs, effective, profile)
+                        before = budget.requests_used
+                        if source == "Himalayas":
+                            jobs = himalayas.collect(store, queries)
+                        elif source in public_feeds.AUTO_SOURCES:
+                            jobs = public_feeds.collect_public(source, store)
+                        else:
+                            jobs = sources.collect(source, slug)
+                        access = "Online" if budget.requests_used > before else "Cached feed"
+                        _save_board(
+                            store, run_id, summary, source, slug, jobs, effective, profile, access=access
+                        )
                     except (ValueError, OSError) as exc:
-                        message = f"{source} / {slug}: {exc}"
+                        label = f"{source} / {slug}" if slug else source
+                        message = f"{label}: {exc}"
                         summary["errors"].append(message)
                         summary["sources"].append(
                             {
@@ -190,7 +203,7 @@ def import_jobs(store, data):
 def scheduled_due(store, prefs=None, instant=None):
     prefs = prefs or store.preferences()
     interval = float(prefs.get("interval_hours") or 0)
-    if interval <= 0 or not prefs["boards"]:
+    if interval <= 0:
         return False
     runs = (r for r in store.runs() if r.get("trigger") == "scheduled" and r.get("finished_at"))
     last = next(runs, None)

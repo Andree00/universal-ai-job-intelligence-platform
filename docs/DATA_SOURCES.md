@@ -1,6 +1,22 @@
 # Job data sources
 
-Add the board slug from an employer's public ATS careers page under **Search Preferences**. Refresh checks only the configured boards. Public requests contain the board slug and provider-side pagination or display options.
+## Public discovery feeds
+
+Public discovery fetches jobs from multiple employers without API keys or employer board slugs. Arbeitnow and Jobicy receive fixed feed requests and pagination parameters. CV data, titles, and preferences stay local and are matched against the retrieved listings.
+
+| Source | Coverage | Refresh behavior |
+| --- | --- | --- |
+| [Himalayas](https://himalayas.app/jobs) | International remote roles. Listings retain the publisher's location restrictions, pay period and expiry date when supplied. | Each run checks the first results page for up to two public occupation titles, or the newest page when there is no recognized title. The client revalidates against the provider when cached response validators are available. [API documentation](https://himalayas.app/docs/remote-jobs-api) |
+| [Arbeitnow](https://www.arbeitnow.com/) | Recent vacancies across multiple industries in Europe, including remote listings. Job pages may be on regional Arbeitnow sites. | Up to two pages per refresh. The workspace reuses the snapshot for one hour. [API documentation](https://www.arbeitnow.com/blog/job-board-api) and [terms](https://www.arbeitnow.com/terms/). |
+| [Jobicy](https://jobicy.com/) | Recent remote roles across multiple industries. Some specify eligible regions or countries in the source listing. | Up to three pages of 100 listings from a seven-day publication window. The workspace reuses the snapshot for 30 minutes. Apply links open Jobicy. [API documentation and fair use](https://jobicy.com/jobs-rss-feed). |
+
+Coverage varies over time. A job's disappearance from a bounded feed or from Jobicy's publication window leaves its current availability unknown. Review the provider listing before applying. Arbeitnow's remote flag identifies remote listings. When the flag is false, the distinction between on-site and hybrid work remains unknown. Jobicy's geographic labels can include broad regions, so the app retains them for review. Feed descriptions may omit salary, work authorization, and eligibility requirements.
+
+## Employer boards
+
+**Occupation vocabulary.** Outbound keyword searches use entries from the O*NET 30.0 Database, developed by the U.S. Department of Labor, Employment and Training Administration, and used under CC BY 4.0. The bundled `reported_titles.txt` contains the distinct reported job titles, sorted, with codes and survey metadata removed. The vocabulary selects search terms only. Local matching can also use titles, skills and phrases outside this vocabulary. [O*NET source file](https://www.onetcenter.org/dl_files/database/db_30_0_text/Sample%20of%20Reported%20Titles.txt) · [License](https://creativecommons.org/licenses/by/4.0/)
+
+For direct coverage of a specific employer, add the board slug from its public ATS careers page under **Search Preferences**. The board requests contain the configured slug and provider-side pagination or display options.
 
 | Source | Where to find the slug | Fields available |
 | --- | --- | --- |
@@ -36,7 +52,7 @@ The required headers are `title`, `employer`, and `url`. Optional headers are `d
 
 The store first matches provider posting IDs scoped to the employer board. It also links canonical listing URLs across sources. When URLs differ, a shared employer requisition ID needs corroboration from the employer, title, location and description. CSV imports accept the optional `requisition_id` column. Distinct IDs on the same ATS board remain separate. Linked sources retain their own records and change history.
 
-Each board counts toward the configured research run's shared HTTP request and elapsed time limits. The connector also caps each board at 1,000 rows and 30 seconds, with a six-second maximum socket timeout and a 12 MiB cap per response. Requests to the same ATS host are paced at a minimum interval of half a second. Lever reads at most 100 jobs per page and checks for overlap and truncation. Greenhouse and Ashby use bulk responses.
+Board and public-feed requests count toward the configured research run's shared HTTP request and elapsed time limits. An unexpired public-feed snapshot is served from the workspace cache without a request. The connector caps each board at 1,000 rows and each feed or board refresh at 30 seconds, with a six-second maximum socket timeout and a 12 MiB cap per response. Requests to the same ATS host are paced at a minimum interval of half a second. Jobicy requests are at least one second apart. Lever reads at most 100 jobs per page and checks for overlap and truncation. Greenhouse and Ashby use bulk responses.
 
 The connector retries transient network errors and status codes such as HTTP 503 up to two times as the budget permits. When a provider sends HTTP 429, the connector honors the provider's retry time and may defer the board to a later refresh. Requests use fixed provider HTTPS endpoints, with redirects disabled.
 

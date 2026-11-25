@@ -17,7 +17,9 @@ BOARD = {"source": "Greenhouse", "board": "example"}
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path, monkeypatch):
+    monkeypatch.setattr(service.public_feeds, "collect_public", lambda *_: [])
+    monkeypatch.setattr(service.himalayas, "collect", lambda *_: [])
     workspace = Store(tmp_path / "test.sqlite3")
     workspace.save_preferences({"boards": [BOARD], "keywords": ["teacher"], "expand_queries": False})
     return workspace

@@ -1,6 +1,6 @@
 # Universal AI Job Intelligence Platform
 
-A private, single-user job research workspace for Windows. The Streamlit app, command-line tools, source adapters and assessment rules share one local SQLite database. Network activity is limited to public board and exchange-rate retrieval, optional AI requests, and explicitly enabled email digests.
+A private, single-user job research workspace for Windows. The dashboard and scheduler share a local SQLite database. Research contacts public job services. Currency names and exchange rates come from SIX and the ECB.
 
 ## Install and start
 
@@ -13,9 +13,9 @@ py -V:Astral/CPython3.12.16 -m venv .venv
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-The server is configured to listen on `127.0.0.1`. Open the local address Streamlit prints. On first use, create and review a CV profile, choose it as active, then open **Search Preferences** to set target titles, exclusions, location and salary filters. Under **Sources and import**, add one or more public employer boards by provider and board slug. For example, use `stripe` from a Greenhouse URL such as `boards.greenhouse.io/stripe`, or `palantir` from a Lever URL such as `jobs.lever.co/palantir`. For Lever (EU), use the site name in `jobs.eu.lever.co/{slug}`; for Ashby, use the jobs page name in `jobs.ashbyhq.com/{slug}`. Use a board belonging to an employer you want to follow; source-specific details are in [Job data sources](docs/DATA_SOURCES.md). Choose **Run research now** to refresh. Alternatively, import a UTF-8 CSV or manually enter a listing.
+Open the loopback address Streamlit prints. In **CV Profile**, upload a PDF, DOCX or TXT file, or paste your résumé, then choose **Save CV**. This creates an active local profile. Click **Run research now** on that page. **View research results** opens the matching jobs from that run. You can refine roles, locations and salary in **Search Preferences** at any time.
 
-The included source adapters read public Greenhouse, Lever, Lever (EU), and Ashby job postings. They do not submit applications. A listing's source data and the local match score are evidence for review, not confirmation that a vacancy is open or that you meet its requirements.
+Research automatically checks public multi-employer job feeds and searches using public occupation titles identified locally from your CV. The original CV and contact details stay on your computer during job discovery. You can optionally follow an employer's Greenhouse, Lever or Ashby board or import a listing. Each result links to its source. [Job sources and coverage](docs/DATA_SOURCES.md)
 
 ## Local data and privacy
 
@@ -80,3 +80,4 @@ Install the optional development tools with `.venv\Scripts\python.exe -m pip ins
 .\.venv\Scripts\python.exe -m ruff check .
 ```
 
+The search preferences and market reference forms use ISO 4217 currency names and codes from SIX, the maintenance agency. The bundled list was published on 2026-09-17 and is available offline. The app checks for updates in the background when a currency picker opens and keeps its latest successful download in memory. [SIX ISO 4217 List One XML](https://www.six-group.com/dam/download/financial-information/data-center/iso-currrency/lists/list-one.xml)

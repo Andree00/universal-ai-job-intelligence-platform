@@ -211,7 +211,7 @@ def test_sponsorship_and_advanced_search():
         "mandatory_credentials": ["CPA"],
         "description": "Financial reporting",
         "posted_at": (today - timedelta(days=2)).isoformat(),
-        "deadline": today.isoformat(),
+        "deadline": (today + timedelta(days=1)).isoformat(),
         "visa_sponsorship": False,
     }
     prefs = {

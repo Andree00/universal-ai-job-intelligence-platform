@@ -81,6 +81,89 @@ DELIMITED = {
     "specializations",
     "target_titles",
 }
+ROLE_CLAUSE = re.compile(
+    r"(?:\bi(?:\s+(?:am|was)|['’]m)\s+an?\s+|"
+    r"(?:^|\bi\s+)(?:have\s+|currently\s+)?"
+    r"(?:(?:am|was)\s+employed|(?:am\s+)?working|work(?:ed)?|serv(?:e|ed|ing))"
+    r"\s+as\s+(?:(?:an?|the)\s+)?)",
+    re.IGNORECASE,
+)
+ROLE_CONTEXT = re.compile(
+    r"\s+(?:with|at|for|in|since|from|who|where|responsible for|and i)\s+|[,;|]",
+    re.IGNORECASE,
+)
+SUMMARY_ROLE = re.compile(
+    r"^(?P<role>[^,;|]+?)\s+with\s+(?:(?:over|nearly|more than)\s+)?\d+\+?\s+years?\b",
+    re.IGNORECASE,
+)
+SKILL_CLAUSE = re.compile(
+    r"\b(?:speciali[sz](?:e|ed|ing) in|skilled in|proficient in|expertise in|experience (?:in|with))\s+",
+    re.IGNORECASE,
+)
+UNCERTAIN_CLAIM = re.compile(
+    r"\b(?:no(?!-)|not|never|without|aspir(?:ing|e)|prospective|seeking|"
+    r"(?:currently|still) learning|studying to|pursuing|hope to|plan to|interested in)\b",
+    re.IGNORECASE,
+)
+PERSONAL_LINE = re.compile(
+    r"^(?:references?|personal details|contact(?: information| details)?|e-?mail|"
+    r"phone|address|nationality|passport|hobbies)\s*(?::|$)|"
+    r"\b(?:my name|date of birth|passport number|permanent resident)\b|https?://|www\.",
+    re.IGNORECASE,
+)
+
+
+def _search_phrase(text):
+    phrase = text.strip(" \t,:;•|–—-").rstrip(".").rstrip()
+    if (
+        2 <= len(phrase) <= 60
+        and len(phrase.split()) <= 7
+        and re.fullmatch(r"\.?[^\W_][\w\s+#&./'’-]*", phrase)
+        and not re.search(r"\b\d+\b", phrase)
+        and not UNCERTAIN_CLAIM.search(phrase)
+        and not PERSONAL_LINE.search(phrase)
+    ):
+        return phrase
+    return ""
+
+
+def cv_search_terms(text: str) -> tuple[list[str], list[str]]:
+    """Use literal role and skill phrases in prose as local search hints."""
+    roles, skills, title_lines = [], [], []
+    for sentence in re.split(r"(?<=[.!?])\s+|[\r\n]+", text[:MAX_TEXT]):
+        sentence = sentence.strip(" \t•●▪◦*-")
+        if UNCERTAIN_CLAIM.search(sentence) or PERSONAL_LINE.search(sentence):
+            continue
+        if title := _search_phrase(sentence.partition("|")[0]):
+            title_lines.append(title)
+        clause = ROLE_CLAUSE.search(sentence)
+        summary = SUMMARY_ROLE.match(sentence)
+        if clause or summary:
+            head = sentence[clause.end() :] if clause else summary["role"]
+            phrase = _search_phrase(ROLE_CONTEXT.split(head, maxsplit=1)[0])
+            if (
+                phrase
+                and phrase.casefold() not in {"professional", "specialist", "employee", "member", "resident"}
+                and not phrase.casefold().endswith(" citizen")
+            ):
+                roles.append(phrase)
+        clause = SKILL_CLAUSE.search(sentence)
+        if clause:
+            evidence = re.split(
+                r"\s+(?:at|for|since|along with|and i)\s+",
+                sentence[clause.end() :],
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )[0]
+            for item in re.split(r"[,;|]|\s+and\s+", evidence, flags=re.IGNORECASE):
+                if phrase := _search_phrase(item):
+                    skills.append(phrase)
+    if not roles and title_lines:
+        from .occupation_terms import public_occupations
+
+        complete = {line.casefold() for line in title_lines}
+        roles = [role for role in public_occupations(title_lines) if role.casefold() in complete]
+    return roles, skills
 
 
 def _check_text(text):

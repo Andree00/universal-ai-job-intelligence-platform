@@ -117,6 +117,10 @@ def report_groups(store):
             j for j in rows if j["eligibility"] in ("Eligibility Unknown", "Potentially Eligible")
         ],
         "Salary Unknown": [j for j in rows if j.get("salary_min") is None and j.get("salary_max") is None],
-        "Application Tracker": [j for j in rows if j.get("application")],
+        "Application Tracker": [
+            {**j, **assess(profile, prefs, j)}
+            for j in store.jobs(include_expired=True)
+            if j.get("application")
+        ],
         "Research History": store.runs(),
     }

@@ -294,7 +294,7 @@ class Store:
                 "INSERT OR REPLACE INTO settings VALUES('ai_generation',?)", (encode(uuid.uuid4().hex),)
             )
 
-    def jobs(self):
+    def jobs(self, *, include_expired=False):
         with self.connection() as db:
             sources = {}
             verified = dict(
@@ -314,13 +314,22 @@ class Store:
                 FROM jobs j LEFT JOIN applications a ON a.job_id=j.id LEFT JOIN reviews r ON r.job_id=j.id
                 ORDER BY j.id DESC""")
             result = []
+            stamp = now()
             for r in rows:
+                job_data = json.loads(r["data"])
+                expired = (
+                    job_data.get("source") == "Himalayas"
+                    and job_data.get("deadline")
+                    and job_data["deadline"] <= stamp
+                )
+                if expired and not include_expired:
+                    continue
                 app = json.loads(r["app"] or "{}")
                 current = r["fingerprint"] == hashlib.sha256(r["data"].encode()).hexdigest()
                 fields = json.loads(r["reviewed"] or "{}") if current else {}
                 result.append(
                     {
-                        **json.loads(r["data"]),
+                        **job_data,
                         **fields,
                         "review_current": current,
                         "reviewed_at": r["reviewed_at"],
@@ -330,7 +339,7 @@ class Store:
                         "first_seen": r["first_seen"],
                         "last_seen": r["last_seen"],
                         "last_verified": verified.get(r["id"]),
-                        "lifecycle": r["lifecycle"],
+                        "lifecycle": "Confirmed Closed" if expired else r["lifecycle"],
                         "sources": sources[r["id"]],
                         "application": app,
                         "status": app.get("status", "Discovered"),
@@ -344,7 +353,9 @@ class Store:
         canonical = canonical_url(job["url"])
         job = {**job, "board": board}
         disclosed = any(job.get(k) is not None for k in ("salary_min", "salary_max"))
-        if disclosed and source != "Manual":
+        if disclosed and job.get("verification") == "Public job feed":
+            job.update(salary_source=source + " listing", salary_confidence="Published by job index")
+        elif disclosed and source != "Manual":
             job.update(salary_source="Employer-advertised", salary_confidence="Published structured amount")
         elif disclosed:
             job.update(salary_source="User-entered listing", salary_confidence="Unverified")
@@ -520,7 +531,7 @@ class Store:
         return {
             "profiles": self.profiles(),
             "preferences": self.preferences(),
-            "jobs": self.jobs(),
+            "jobs": self.jobs(include_expired=True),
             "research": self.runs(),
             "alerts": self.alerts(),
             "saved_filters": self.get_setting("saved_filters", {}),

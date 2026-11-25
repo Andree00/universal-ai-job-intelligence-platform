@@ -21,6 +21,9 @@ job-intelligence = "jobintel.cli:main"
 [tool.setuptools]
 packages = ["jobintel"]
 
+[tool.setuptools.package-data]
+jobintel = ["iso_4217_list_one.xml", "reported_titles.txt"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

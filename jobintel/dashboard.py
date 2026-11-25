@@ -8,16 +8,18 @@ import sqlite3
 from collections import Counter, defaultdict
 from datetime import date
 from html import escape
+from pathlib import PureWindowsPath
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import streamlit as st
 
+from jobintel.currencies import currency_selectbox
 from jobintel.cv import extract_profile, parse_cv
 from jobintel.intelligence import DEFAULT_WEIGHTS, assess, generate_queries, matches_search, salary_details
 from jobintel.options import render_options
 from jobintel.reports import csv_bytes, csv_zip, report_groups, xlsx_bytes
 from jobintel.review import render_review
-from jobintel.service import discover, import_jobs
+from jobintel.service import PUBLIC_SOURCES, discover, import_jobs
 from jobintel.sources import SOURCES
 from jobintel.store import ARRANGEMENTS, LIFECYCLES, STATUSES
 
@@ -168,14 +170,27 @@ def _run_notice(status, text):
 
 def _run(store, key):
     if st.button("Run research now", type="primary", key=key):
-        with st.spinner("Checking configured job sources…"):
+        with st.spinner("Searching online job listings…"):
             try:
                 st.session_state.research_result = discover(store)
             except (OSError, sqlite3.Error, ValueError) as exc:
                 st.error(f"Research failed. {exc}")
             else:
                 st.rerun()
-    _show_feedback(st.session_state.get("research_result"))
+    result = st.session_state.get("research_result")
+    _show_feedback(result)
+    if result and result.get("status") in ("Completed", "Partial"):
+        if result.get("matched"):
+
+            def show_results():
+                st.session_state.workspace_page = "Job Explorer"
+                st.session_state.explorer_listing_scope = "Latest research"
+
+            st.button("View research results", key=f"{key}_results", on_click=show_results)
+        else:
+            st.info(
+                "No listings matched this search. You can broaden your search preferences or try again as new jobs appear."
+            )
 
 
 def _go(page, label, key):
@@ -198,7 +213,7 @@ def _overview(store):
     columns[1].metric("Marked active", lifecycle["Verified Active"] + lifecycle["Likely Active"])
     columns[2].metric("Newly discovered", lifecycle["Newly Discovered"])
     columns[3].metric("Remote jobs", sum(job.get("arrangement") == "Remote" for job in jobs))
-    columns[4].metric("Configured boards", len(prefs.get("boards") or []))
+    columns[4].metric("Research sources", len(PUBLIC_SOURCES) + len(prefs.get("boards") or []))
     if runs:
         last = runs[0]
         when = last.get("finished_at") or last.get("started_at") or "Time unavailable"
@@ -211,7 +226,7 @@ def _overview(store):
             _run_notice(status, message)
     else:
         st.caption("No research runs yet.")
-    missing_setup = not profile or not (prefs.get("boards") or jobs)
+    missing_setup = not profile
     st.subheader("Get started" if missing_setup else "Research controls")
     first, second, third = st.columns(3)
     with first:
@@ -224,11 +239,15 @@ def _overview(store):
         _go("CV Profile", "Manage CV profile", "overview_profile")
     with second:
         st.markdown("**Search preferences**")
-        st.write("Set target roles, locations, salary and job boards.")
+        st.write("Optionally narrow your results by role, location or salary.")
         _go("Search Preferences", "Edit preferences", "overview_preferences")
     with third:
         st.markdown("**Research**")
-        st.write("Fetch current listings from the job boards you configured.")
+        st.write(
+            "Search public job listings using your active CV."
+            if profile
+            else "Browse public listings, or save a CV to personalize your search."
+        )
         _run(store, "overview_run")
     if jobs:
         _overview_insights(profile, prefs, jobs)
@@ -289,21 +308,49 @@ def _overview_insights(profile, prefs, jobs):
         _go("Salary Intelligence", "Compare salaries", "overview_salaries")
 
 
-def _parse_profile():
+def _save_cv(store, name, profile):
+    try:
+        store.save_profile(name.strip() or "CV profile", profile)
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        st.error(f"CV profile could not be saved. {exc}")
+    else:
+        st.session_state.profile_saved = True
+        st.rerun()
+
+
+def _parse_profile(store, active):
     draft = st.session_state.get("profile_draft", {})
     revision = st.session_state.get("profile_revision", 0)
-    with st.expander("Import or paste a CV", expanded=not bool(draft)):
-        upload = st.file_uploader("CV file", type=["pdf", "docx", "txt"], key=f"cv_file_{revision}")
-        paste = st.text_area("Or paste CV text", height=100, key=f"cv_paste_{revision}")
-        if st.button("Extract profile", disabled=not (upload or paste.strip())):
+    with st.expander("Upload or paste a CV", expanded=not (active or draft)):
+        with st.form(f"cv_source_{revision}"):
+            upload = st.file_uploader("CV file", type=["pdf", "docx", "txt"], key=f"cv_file_{revision}")
+            paste = st.text_area(
+                "Or paste CV text",
+                height=100,
+                key=f"cv_paste_{revision}",
+                help="If you also upload a file, the uploaded file will be used.",
+            )
+            save, review = st.columns(2)
+            save_cv = save.form_submit_button("Save CV", type="primary")
+            extract = review.form_submit_button("Extract profile", help="Open the CV in the profile editor.")
+        if save_cv or extract:
+            if upload is None and not paste.strip():
+                st.error("Upload a CV file or paste your CV text.")
+                return draft
             try:
-                draft = parse_cv(upload.name, upload.getvalue()) if upload else extract_profile(paste)
+                profile = (
+                    parse_cv(upload.name, upload.getvalue()) if upload is not None else extract_profile(paste)
+                )
             except (ValueError, OSError) as exc:
                 st.error(f"CV could not be read. {exc}")
             else:
-                st.session_state.profile_draft = draft
-                st.session_state.profile_revision = revision + 1
-                st.rerun()
+                name = PureWindowsPath(upload.name).stem if upload is not None else "Pasted CV"
+                if save_cv:
+                    _save_cv(store, name, profile)
+                else:
+                    st.session_state.profile_draft = {**profile, "name": name}
+                    st.session_state.profile_revision = revision + 1
+                    st.rerun()
     return draft
 
 
@@ -360,9 +407,18 @@ def _review_cv(store, draft):
 
 
 def _profiles(store):
-    _header("CV profile", "Review extracted details and keep a versioned profile for matching.")
+    _header(
+        "CV profile", "Upload or paste your CV to start job research. Review or edit the details anytime."
+    )
     profiles = store.profiles()
     active = store.active_profile() or {}
+    if st.session_state.pop("profile_saved", False):
+        st.success("Saved a new active CV profile.")
+    if active:
+        queries = generate_queries(active, store.preferences())
+        if queries:
+            st.text("Search terms: " + ", ".join(queries))
+        _run(store, "profile_run")
     if profiles:
         by_id = {row["id"]: row for row in profiles}
         options = list(by_id)
@@ -387,40 +443,32 @@ def _profiles(store):
             store.delete_profile(selected)
             _reset_profile_session()
             st.rerun()
-    draft = _parse_profile() or active
+    draft = _parse_profile(store, active) or active
     if draft.get("text"):
+        with st.expander("Review original CV text"):
+            st.text(draft["text"])
         _review_cv(store, draft)
     key = st.session_state.get("profile_revision", 0)
-    st.subheader("Profile editor")
-    st.caption("Check the extracted information. Each save creates a new active version.")
-    with st.form(f"profile_form_{key}"):
-        name = st.text_input("Profile name", value=draft.get("name") or "")
-        values = {}
-        for field, label in PROFILE_FIELDS.items():
-            values[field] = st.text_area(
-                label,
-                value="\n".join(map(str, _list(draft.get(field)))),
-                help="Enter one item per line.",
-            )
-        if st.form_submit_button("Save profile", type="primary"):
-            if not name.strip():
-                st.error("Enter a name for this profile.")
-            else:
+    with st.expander("Profile editor", expanded=bool(st.session_state.get("profile_draft"))):
+        st.caption("Check the extracted information. Each save creates a new active version.")
+        with st.form(f"profile_form_{key}"):
+            name = st.text_input("Profile name", value=draft.get("name") or "", help="Optional.")
+            values = {
+                field: st.text_area(
+                    label,
+                    value="\n".join(map(str, _list(draft.get(field)))),
+                    help="Enter one item per line.",
+                )
+                for field, label in PROFILE_FIELDS.items()
+            }
+            if st.form_submit_button("Save profile", type="primary"):
                 profile = {
                     field: value
                     for field, value in draft.items()
                     if field not in {"id", "name", "created_at", "active"}
                 }
                 profile.update({field: _lines(value) for field, value in values.items()})
-                try:
-                    store.save_profile(name.strip(), profile)
-                except ValueError as exc:
-                    st.error(str(exc))
-                else:
-                    st.session_state.profile_saved = True
-                    st.rerun()
-    if st.session_state.pop("profile_saved", False):
-        st.success("Saved a new active CV profile.")
+                _save_cv(store, name.strip() or draft.get("name") or "", profile)
 
 
 def _preferences(store):
@@ -478,7 +526,9 @@ def _search_preferences(store, prefs):
         st.subheader("Compensation target")
         a, b, c = st.columns(3)
         salary = a.number_input("Minimum salary", min_value=0.0, value=float(prefs.get("min_salary") or 0))
-        currency = b.text_input("Target currency code", prefs.get("currency") or "USD")
+        currency = currency_selectbox(
+            b, "Target currency", prefs.get("currency") or "USD", key="target_currency"
+        )
         period = c.selectbox(
             "Pay period", PERIODS, index=_period_index(prefs.get("period")), format_func=str.title
         )
@@ -498,9 +548,6 @@ def _search_preferences(store, prefs):
                     int((prefs.get("weights") or {}).get(item, DEFAULT_WEIGHTS[item])),
                 )
         if st.form_submit_button("Save search preferences", type="primary"):
-            if not re.fullmatch(r"[A-Z]{3}", currency.strip().upper()):
-                st.error("Enter a three-letter currency code such as IDR or USD.")
-                return
             settings = {
                 "keywords": _split(keywords),
                 "excluded_keywords": _split(excluded_keywords),
@@ -511,7 +558,7 @@ def _search_preferences(store, prefs):
                 "residence": residence.strip(),
                 "work_authorizations": _split(authorizations),
                 "min_salary": salary,
-                "currency": currency.strip().upper(),
+                "currency": currency,
                 "period": period,
                 "include_unknown_salary": unknown_salary,
                 "weights": weights,
@@ -613,9 +660,21 @@ def _period_index(value):
 
 
 def _sources(store, prefs):
-    st.subheader("Job boards")
-    st.caption("Add multiple employer boards. Use the board identifier from its public careers URL.")
-    st.caption("Greenhouse example • boards.greenhouse.io/example → example")
+    st.subheader("Automatic job discovery")
+    _run(store, "preferences_run")
+    with st.expander("Follow a specific employer (optional)"):
+        _employer_boards(store, prefs)
+    _imports(store)
+
+
+def _source_links():
+    st.caption(
+        "Public listings from " + " · ".join(f"[{name}]({link})" for name, link in PUBLIC_SOURCES.items())
+    )
+
+
+def _employer_boards(store, prefs):
+    st.caption("Add an employer’s public board to include its vacancies in your research.")
     boards = prefs.get("boards") or []
     if boards:
         last_success = {}
@@ -661,7 +720,9 @@ def _sources(store, prefs):
                     st.error(str(exc))
                 else:
                     st.rerun()
-    _run(store, "preferences_run")
+
+
+def _imports(store):
     st.subheader("Import a job list")
     st.caption(
         "Use a UTF-8 CSV with title, employer and url columns. Add location, arrangement, description, "
@@ -970,7 +1031,7 @@ def _job_view(store, page):
     labels = {
         "Job Explorer": (
             "Job explorer",
-            "Browse the listings collected from your sources and job imports.",
+            "Explore job listings and open the original posting.",
             "explorer",
         ),
         "Local Jobs": (
@@ -992,9 +1053,36 @@ def _job_view(store, page):
     title, summary, key = labels[page]
     _header(title, summary)
     all_jobs = store.jobs()
+    if key == "explorer":
+        _run(store, "explorer_run")
+        last = next(
+            (
+                r
+                for r in store.runs()
+                if r.get("trigger") != "import" and r["status"] in ("Completed", "Partial")
+            ),
+            None,
+        )
+        if (
+            all_jobs
+            and last
+            and st.radio(
+                "Show listings",
+                ["All collected jobs", "Latest research"],
+                horizontal=True,
+                key="explorer_listing_scope",
+            )
+            == "Latest research"
+        ):
+            ids = set(last["job_ids"])
+            all_jobs = [job for job in all_jobs if job["id"] in ids]
+            if not all_jobs:
+                st.info("Your latest research found no matching listings.")
+                return
     if not all_jobs:
-        st.info("Add a job board or import a job list in Search Preferences to get started.")
-        _go("Search Preferences", "Open search preferences", f"{key}_settings")
+        st.info("Run research to find current openings. A saved CV personalizes your results.")
+        if key != "explorer":
+            _go("Job Explorer", "Open job explorer", f"{key}_explorer")
         return
     prefs = store.preferences()
     profile = store.active_profile() or {}
@@ -1372,7 +1460,11 @@ def _application_form(store, job, key):
 
 def _tracker(store):
     _header("Application tracker", "Track application stages, interviews, follow-ups and offers.")
-    jobs = store.jobs()
+    jobs = [
+        j
+        for j in store.jobs(include_expired=True)
+        if j["lifecycle"] != "Confirmed Closed" or j["application"]
+    ]
     if not jobs:
         st.info("Collected jobs will appear here once you run research or import a list.")
         return
@@ -1612,6 +1704,7 @@ def render(store):
         st.header("Job Intelligence")
         st.caption(f"Active profile: {active['name']}" if active else "Local research workspace")
         page = st.radio("Workspace", PAGES, key="workspace_page", label_visibility="collapsed")
+        _source_links()
     views = {
         "Overview": _overview,
         "CV Profile": _profiles,

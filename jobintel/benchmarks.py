@@ -4,8 +4,7 @@ import math
 from datetime import date
 from urllib.parse import urlsplit
 
-import pycountry
-
+from .currencies import currency_selectbox, is_currency_code
 from .intelligence import salary_details
 
 
@@ -19,7 +18,7 @@ def validate_reference(values):
     if url.scheme != "https" or not url.hostname or url.username or url.password:
         raise ValueError("Link to the published salary research using HTTPS.")
     row["currency"] = row["currency"].upper()
-    if not pycountry.currencies.get(alpha_3=row["currency"]):
+    if not is_currency_code(row["currency"]):
         raise ValueError("Enter a recognized currency code.")
     if row.get("period") not in ("annual", "monthly", "hourly"):
         raise ValueError("Select a salary period.")
@@ -51,7 +50,9 @@ def render_benchmarks(store):
         c1, c2 = st.columns(2)
         low = c1.number_input("Published lower amount", min_value=0.0)
         high = c2.number_input("Published upper amount", min_value=0.0)
-        currency = c1.text_input("Reference currency", value=store.preferences()["currency"], max_chars=3)
+        currency = currency_selectbox(
+            c1, "Reference currency", store.preferences()["currency"], key="reference_currency"
+        )
         period = c2.selectbox("Reference period", ("annual", "monthly", "hourly"))
         if st.form_submit_button("Save market reference"):
             try:

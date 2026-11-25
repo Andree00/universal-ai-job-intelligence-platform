@@ -31,6 +31,7 @@ _COLLECTION_SECONDS = 30
 _TIMEOUT = 6
 _MAX_ATTEMPTS = 3
 _REQUEST_INTERVAL = 0.5
+_HOST_REQUEST_INTERVALS = {"jobicy.com": 1.05}
 _MAX_RETRY_WAIT = 3
 _RATE_LOCK = Lock()
 _NEXT_REQUEST = {}
@@ -99,8 +100,9 @@ _PERIODS = {
 class SourceError(ValueError):
     """A source failure with a category suitable for the discovery UI."""
 
-    def __init__(self, kind, message):
+    def __init__(self, kind, message, *, retry_after=None):
         self.kind = kind
+        self.retry_after = retry_after
         super().__init__(message)
 
 
@@ -155,11 +157,16 @@ def _pace(host, deadline):
         now = monotonic()
         cooldown = _THROTTLED_UNTIL.get(host, now)
         if cooldown - now > _MAX_RETRY_WAIT:
-            raise SourceError("rate_limited", "The provider asked this app to wait before retrying.")
+            raise SourceError(
+                "rate_limited",
+                "The provider asked this app to wait before retrying.",
+                retry_after=cooldown - now,
+            )
         next_request = max(now, _NEXT_REQUEST.get(host, now), cooldown)
         if next_request >= deadline:
             raise _time_error(deadline)
-        _NEXT_REQUEST[host] = next_request + _REQUEST_INTERVAL
+        interval = _HOST_REQUEST_INTERVALS.get(host, _REQUEST_INTERVAL)
+        _NEXT_REQUEST[host] = next_request + interval
     sleep(max(0, next_request - monotonic()))
 
 
@@ -176,7 +183,7 @@ def _retry_wait(header, attempt):
     return _REQUEST_INTERVAL * (2**attempt)
 
 
-def _read_json(url, deadline):
+def _read_json(url, deadline, *, validators=None):
     request = Request(
         url,
         headers={
@@ -184,6 +191,10 @@ def _read_json(url, deadline):
             "User-Agent": "JobIntel/1.0 (public job listings)",
         },
     )
+    if validators is not None:
+        for field, header in (("etag", "If-None-Match"), ("modified", "If-Modified-Since")):
+            if validators.get(field):
+                request.add_header(header, validators[field])
     host = urlsplit(url).netloc
     budget = _RUN_BUDGET.get()
     attempts = budget.max_attempts if budget else _MAX_ATTEMPTS
@@ -207,15 +218,28 @@ def _read_json(url, deadline):
                     if not chunk:
                         if monotonic() >= deadline:
                             raise _time_error(deadline)
-                        return json.loads(chunks)
+                        parsed = json.loads(chunks)
+                        if validators is not None:
+                            validators.update(
+                                etag=response.headers.get("ETag"),
+                                modified=response.headers.get("Last-Modified"),
+                            )
+                        return parsed
                     chunks.extend(chunk)
                     if len(chunks) > _MAX_RESPONSE_BYTES:
                         raise SourceError("response_limit", "The board response exceeded 12 MiB.")
                 raise _time_error(deadline)
         except HTTPError as error:
             code = error.code
-            wait = _retry_wait(error.headers.get("Retry-After"), attempt)
+            retry_header = error.headers.get("Retry-After")
+            wait = _retry_wait(retry_header, attempt)
             error.close()
+            if (
+                code == 304
+                and validators is not None
+                and (validators.get("etag") or validators.get("modified"))
+            ):
+                return None
             if code in (404, 410):
                 raise SourceError("not_found", "The public board was not found. Check its slug.") from error
             if code in (401, 403):
@@ -224,9 +248,15 @@ def _read_json(url, deadline):
                 with _RATE_LOCK:
                     cooldown = monotonic() + wait
                     _THROTTLED_UNTIL[host] = max(cooldown, _THROTTLED_UNTIL.get(host, cooldown))
-                failure = SourceError("rate_limited", "The provider throttled the request. Try again later.")
+                failure = SourceError(
+                    "rate_limited", "The provider throttled the request. Try again later.", retry_after=wait
+                )
             elif code in (408, 500, 502, 503, 504):
-                failure = SourceError("unavailable", f"The provider returned HTTP {code}.")
+                failure = SourceError(
+                    "unavailable",
+                    f"The provider returned HTTP {code}.",
+                    retry_after=wait if retry_header else None,
+                )
             else:
                 raise SourceError("http_error", f"The board request returned HTTP {code}.") from error
         except SourceError:

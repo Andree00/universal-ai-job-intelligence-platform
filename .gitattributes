@@ -1,0 +1,2 @@
+# Preserve the official ISO XML publication byte-for-byte, including its line endings.
+jobintel/iso_4217_list_one.xml -text -diff

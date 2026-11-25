@@ -9,6 +9,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pycountry
 
+from .currencies import is_currency_code
+from .cv import cv_search_terms
+
 DEFAULT_WEIGHTS = {
     "skills": 30,
     "experience": 25,
@@ -83,11 +86,20 @@ def _number(value):
 
 
 def generate_queries(profile: dict, prefs: dict) -> list[str]:
-    """Keep literal target terms first. Broaden only within reviewed CV evidence."""
-    terms = _items(prefs, "keywords") + _items(prefs, "target_titles")
+    """Keep explicit targets first and use CV evidence when expansion is enabled."""
+    requested = _items(prefs, "keywords") + _items(prefs, "target_titles")
+    terms = requested.copy()
     if prefs.get("expand_queries", True):
-        for key in ("titles", "target_titles", "specializations", "skills", "transferable_skills"):
-            terms += _items(profile, key)[:8]
+        roles = _items(profile, "titles")[:8] + _items(profile, "target_titles")[:8]
+        specialties = _items(profile, "specializations")[:8]
+        skills = _items(profile, "skills")[:8] + _items(profile, "transferable_skills")[:8]
+        text = profile.get("text")
+        if not (requested or roles) and isinstance(text, str):
+            prose_roles, prose_skills = cv_search_terms(text)
+            roles = _unique(prose_roles)[:8]
+            if not skills:
+                skills = _unique(prose_skills)[:8]
+        terms += roles + specialties + skills
     excluded = _items(prefs, "excluded_keywords")
     return [s for s in _unique(terms) if not _any(_norm(s), excluded)]
 
@@ -155,7 +167,7 @@ def salary_details(prefs: dict, job: dict) -> dict:
     if (
         (low is not None and high is not None and high < low)
         or period not in PER_YEAR
-        or not pycountry.currencies.get(alpha_3=currency)
+        or not is_currency_code(currency)
     ):
         detail["label"] += " · Incomparable range, currency or period"
         return detail
@@ -256,11 +268,15 @@ def matches_search(prefs: dict, job: dict) -> bool:
         direct = [term for term in requested if _norm(term) in allowed]
         if not _any(search_text, direct):
             expanded = [term for term in queries if _norm(term) not in explicit]
-            role_evidence = _norm(" ".join([str(job.get("title") or ""), *_items(job, "required_skills")]))
-            if (
-                not _any(role_evidence, expanded)
-                and sum(_mentions(search_text, term) for term in expanded) < 2
-            ):
+            role_fields = ["title"] if requested else ["title", "occupation", "specialization"]
+            role_evidence = _norm(
+                " ".join(
+                    [*(str(job.get(field) or "") for field in role_fields), *_items(job, "required_skills")]
+                )
+            )
+            evidence = [term for term in expanded if _mentions(search_text, term)]
+            phrase_match = not requested and any(len(term.split()) > 1 for term in evidence)
+            if not (_any(role_evidence, expanded) or len(evidence) >= 2 or phrase_match):
                 return False
     for key, field in (
         ("employers", employer),

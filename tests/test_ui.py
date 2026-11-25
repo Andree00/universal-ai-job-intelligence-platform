@@ -2,7 +2,7 @@ from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
-from jobintel import sources
+from jobintel import himalayas, public_feeds, sources
 from jobintel.store import Store
 
 APP = Path(__file__).resolve().parents[1] / "app.py"
@@ -19,11 +19,13 @@ def _navigate(app, page):
 
 def test_workspace_renders_on_clean_start(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBINTEL_HOME", str(tmp_path))
+    monkeypatch.setattr(public_feeds, "collect_public", lambda *_: [])
+    monkeypatch.setattr(himalayas, "collect", lambda *_: [])
     app = AppTest.from_file(APP).run()
     assert app.metric[0].value == "0"
     assert len(app.radio(key="workspace_page").options) == 10
     _widget(app.button, "Run research now").click().run()
-    assert app.error[0].value.startswith("Failed")
+    assert not app.error and Store().runs()[0]["status"] == "Completed"
     _widget(app.button, "Manage CV profile").click().run()
     assert app.radio(key="workspace_page").value == "CV Profile"
     for page in app.radio(key="workspace_page").options:
@@ -31,6 +33,8 @@ def test_workspace_renders_on_clean_start(tmp_path, monkeypatch):
 
 
 def test_research_workspace_tracks_and_reviews_listings(tmp_path, monkeypatch):
+    monkeypatch.setattr(public_feeds, "collect_public", lambda *_: [])
+    monkeypatch.setattr(himalayas, "collect", lambda *_: [])
     monkeypatch.setenv("JOBINTEL_HOME", str(tmp_path))
     store = Store()
     app = AppTest.from_file(APP).run()
