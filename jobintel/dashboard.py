@@ -212,7 +212,7 @@ def _go(page, label, key):
 
 def _web_search(store):
     st.subheader("Search across job sites")
-    st.caption("Search Dealls, Loker.id, Karirhub and selected employer career sites in one step.")
+    st.caption("Search Dealls, Loker.id, Karirhub, Himalayas and employer careers in one step.")
     with st.form("web_job_search", border=False):
         query = st.text_input(
             "Job title, keywords or location",
@@ -223,10 +223,18 @@ def _web_search(store):
             help="Dealls, Loker.id, SmartRecruiters and any configured web search provider receive search terms. "
             "The app matches Karirhub, Lever and Greenhouse listings on this computer.",
         )
+        local = st.checkbox(
+            "Local Indonesia",
+            value=st.session_state.get("web_job_local", False),
+            key="web_job_local_input",
+            help="Show jobs with evidence of a work location in Indonesia. Listings with an unknown location "
+            "are excluded.",
+        )
         submitted = st.form_submit_button("Search job sites", type="primary")
     if submitted:
         query = query.strip()
         st.session_state.web_job_query = query
+        st.session_state.web_job_local = local
         st.session_state.pop("web_job_results", None)
         st.session_state.pop("web_job_import", None)
         st.session_state.pop("web_job_error", None)
@@ -235,7 +243,7 @@ def _web_search(store):
             return
         with st.spinner("Searching job sites…"):
             try:
-                st.session_state.web_job_results = search_jobs(query)
+                st.session_state.web_job_results = search_jobs(query, local=local)
             except SourceError as exc:
                 st.session_state.web_job_error = str(exc)
     results = st.session_state.get("web_job_results")
@@ -243,7 +251,12 @@ def _web_search(store):
     if error is not None:
         st.error(error)
     elif results == []:
-        st.info("No listing links were found. Try a shorter job title or a broader location.")
+        if st.session_state.get("web_job_local"):
+            st.info(
+                "No listings with an Indonesia location were found. Try a shorter job title or another city."
+            )
+        else:
+            st.info("No listing links were found. Try a shorter job title or a broader location.")
     elif results:
         _web_search_results(store, results)
     previous_query = st.session_state.get("web_job_query")

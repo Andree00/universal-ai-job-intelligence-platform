@@ -7,6 +7,8 @@ from jobintel.sources import SourceError
 
 @pytest.fixture(autouse=True)
 def offline_marketplace_searches(monkeypatch):
+    monkeypatch.setattr(web_search, "_ajaib_postings", lambda *args, **kwargs: [])
+    monkeypatch.setattr(web_search, "_himalayas_postings", lambda *args, **kwargs: [])
     monkeypatch.setattr(web_search, "search_loker", lambda *args, **kwargs: [])
     monkeypatch.setattr(web_search, "search_karirhub", lambda *args, **kwargs: [])
 
@@ -253,6 +255,8 @@ def test_search_handles_partial_and_total_provider_failures(monkeypatch):
     monkeypatch.setattr(web_search, "_get_json", lambda *args, **kwargs: {"content": []})
     assert web_search.search_jobs("backend") == []
     monkeypatch.setattr(web_search, "_get_json", unavailable)
+    monkeypatch.setattr(web_search, "_ajaib_postings", unavailable)
+    monkeypatch.setattr(web_search, "_himalayas_postings", unavailable)
     with pytest.raises(SourceError, match="temporarily unavailable"):
         web_search.search_jobs("backend")
 

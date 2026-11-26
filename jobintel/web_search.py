@@ -287,6 +287,72 @@ def _board_postings(employer, source, board, query, limit):
     return [lead for _, lead in sorted(ranked, key=lambda item: item[0], reverse=True)[:limit]]
 
 
+def _ajaib_postings(query, limit):
+    payload = _get_json(
+        "https://apply.workable.com/api/v1/widget/accounts/ajaib",
+        params={},
+        provider="Ajaib",
+    )
+    keywords = set(_primary_terms(query))
+    requested_places = _words(query) & _PLACE_WORDS
+    requested_arrangements = _words(query) & _ARRANGEMENTS
+    results = []
+    for row in sources._checked_rows(payload.get("jobs")):
+        title = sources._text(row.get("title"))
+        url = sources._https_link(row.get("url"))
+        place = ", ".join(filter(None, (sources._text(row.get("city")), sources._text(row.get("country")))))
+        if not title or not url or (keywords and not keywords <= _words(title)):
+            continue
+        if requested_places and not requested_places <= _indonesian_place_terms(place):
+            continue
+        # The widget exposes telecommuting but does not distinguish hybrid.
+        arrangement = "Remote" if row.get("telecommuting") is True else ""
+        if requested_arrangements and arrangement.casefold() not in requested_arrangements:
+            continue
+        results.append(
+            {
+                "title": title,
+                "source": "Ajaib",
+                "employer": "Ajaib",
+                "location": place,
+                "arrangement": arrangement,
+                "snippet": place,
+                "url": url,
+            }
+        )
+    return results[:limit]
+
+
+def _himalayas_postings(query, limit):
+    from jobintel import himalayas
+
+    terms = _primary_terms(query)
+    payload = _get_json(himalayas.SEARCH, params={"q": " ".join(terms), "page": 1}, provider="Himalayas")
+    matches = []
+    requested_places = _words(query) & _PLACE_WORDS
+    for row in sources._checked_rows(payload.get("jobs")):
+        try:
+            job = himalayas._job(row)
+        except (ValueError, TypeError):
+            continue
+        if terms and not set(terms) <= _words(job["title"]):
+            continue
+        if requested_places and not requested_places <= _indonesian_place_terms(job["location"]):
+            continue
+        matches.append(
+            {
+                "title": job["title"],
+                "source": "Himalayas",
+                "employer": job["employer"],
+                "location": job["location"],
+                "arrangement": "Remote",
+                "snippet": job["location"],
+                "url": job["url"],
+            }
+        )
+    return matches[:limit]
+
+
 def _web_postings(query, key, limit):
     payload = _get_json(
         _BRAVE_API,
@@ -350,23 +416,27 @@ def _listing_identity(url):
     return canonical_url(url)
 
 
-def search_jobs(query: str, *, limit: int = 20) -> list[dict[str, str]]:
+def search_jobs(query: str, *, limit: int = 20, local: bool = False) -> list[dict[str, str]]:
     """Return ranked search leads with source links for a user-entered query."""
     query = " ".join(query.split()) if isinstance(query, str) else ""
     if not _words(query) or len(query) > 500 or len(query.split()) > 74:
         raise sources.SourceError("validation", "Enter a job search with up to 500 characters and 74 words.")
     if type(limit) is not int or not 1 <= limit <= 20:
         raise ValueError("Choose one to twenty search results.")
+    if local and "indonesia" not in _words(query):
+        query += " Indonesia"
     key = os.getenv(_KEY_ENV, "").strip()
     errors = []
     groups = []
     with ThreadPoolExecutor(max_workers=len(_SMART_BOARDS) + len(EMPLOYER_BOARDS) + 4) as pool:
         requests = [
             pool.submit(_marketplace_postings, query, limit),
+            pool.submit(_ajaib_postings, query, limit),
+            pool.submit(_himalayas_postings, query, limit),
             pool.submit(_site_postings, search_loker, query, limit, location_search=True),
             pool.submit(_site_postings, search_karirhub, query, limit, domestic=True),
         ]
-        if key:
+        if key and not local:
             requests.append(pool.submit(_web_postings, query, key, limit))
         requests.extend(pool.submit(_employer_postings, board, query, limit) for board in _SMART_BOARDS)
         requests.extend(
@@ -388,4 +458,9 @@ def search_jobs(query: str, *, limit: int = 20) -> list[dict[str, str]]:
             key = _listing_identity(lead["url"])
             previous = leads.get(key, {})
             leads[key] = previous | lead if lead["source"] in sources.SOURCES else lead | previous
-    return list(leads.values())[:limit]
+    results = list(leads.values())
+    if local:
+        results = [
+            lead for lead in results if "indonesia" in _indonesian_place_terms(lead.get("location", ""))
+        ]
+    return results[:limit]
