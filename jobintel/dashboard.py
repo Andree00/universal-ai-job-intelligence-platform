@@ -23,6 +23,22 @@ from jobintel.service import PUBLIC_SOURCES, discover, import_jobs
 from jobintel.sources import SOURCES
 from jobintel.store import ARRANGEMENTS, LIFECYCLES, STATUSES
 
+_INDONESIA_BOARDS = (
+    ("GoTo Group", "Lever", "GoToGroup"),
+    ("Xendit", "Greenhouse", "xendit"),
+    ("aCommerce", "Greenhouse", "acommerce"),
+    ("StraitsX", "Greenhouse", "straitsx"),
+)
+_INDONESIA_SEARCH_LINKS = {
+    "LinkedIn Jobs": "https://www.linkedin.com/jobs/search/?location=Indonesia",
+    "Jobstreet": "https://id.jobstreet.com/jobs",
+    "Glints": "https://glints.com/id/en/opportunities/jobs/explore",
+    "Kalibrr": "https://www.kalibrr.id/home/all-jobs",
+    "Karirhub Kemnaker": "https://karirhub.kemnaker.go.id/lowongan-dalam-negeri/lowongan",
+    "Indeed Indonesia": "https://id.indeed.com/",
+    "Loker.id": "https://www.loker.id/",
+}
+
 PAGES = (
     "Overview",
     "CV Profile",
@@ -662,9 +678,35 @@ def _period_index(value):
 def _sources(store, prefs):
     st.subheader("Automatic job discovery")
     _run(store, "preferences_run")
+    with st.expander("Find jobs in Indonesia"):
+        _indonesia_sources(store, prefs)
     with st.expander("Follow a specific employer (optional)"):
         _employer_boards(store, prefs)
     _imports(store)
+
+
+def _indonesia_sources(store, prefs):
+    boards = prefs["boards"]
+    configured = {(entry["source"], entry["board"].casefold()) for entry in boards}
+    starter = [
+        {"source": source, "board": board}
+        for _, source, board in _INDONESIA_BOARDS
+        if (source, board.casefold()) not in configured
+    ]
+    names = ", ".join(name for name, _, _ in _INDONESIA_BOARDS)
+    st.caption(
+        f"Follow {names} to collect their public vacancies on your next run. These boards also publish "
+        "jobs in other countries. Use Target locations to narrow results by the country or city listed."
+    )
+    if st.button("Add Indonesia employer boards", disabled=not starter):
+        try:
+            store.save_preferences({**prefs, "boards": [*boards, *starter]})
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            st.rerun()
+    st.markdown(" · ".join(f"[{name}]({url})" for name, url in _INDONESIA_SEARCH_LINKS.items()))
+    st.caption("Browse these job sites and save a vacancy with Add one job manually or Import CSV below.")
 
 
 def _source_links():

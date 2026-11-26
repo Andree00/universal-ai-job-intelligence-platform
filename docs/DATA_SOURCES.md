@@ -13,6 +13,19 @@ Public discovery fetches jobs from multiple employers without API keys or employ
 
 Coverage varies over time. A job's disappearance from a bounded feed or from Jobicy's publication window leaves its current availability unknown. Review the provider listing before applying. Arbeitnow's remote flag identifies remote listings. When the flag is false, the distinction between on-site and hybrid work remains unknown. Jobicy's geographic labels can include broad regions, so the app retains them for review. Feed descriptions may omit salary, work authorization, and eligibility requirements.
 
+## Indonesia job discovery
+
+Open **Search Preferences → Sources and import → Find jobs in Indonesia**. **Add Indonesia employer boards** enables automatic refresh of the following official public employers' boards. The dashboard and CLI use the same settings, request limits, and preferences. The boards cover multiple countries. Set **Target locations** to `Indonesia` and any city names you want to match, such as `Jakarta, Tangerang, Surabaya`. Some listings use a city name alone.
+
+| Employer | Public board |
+| --- | --- |
+| GoTo Group | [Lever](https://jobs.lever.co/GoToGroup) |
+| Xendit | [Greenhouse](https://job-boards.greenhouse.io/xendit) |
+| aCommerce | [Greenhouse](https://job-boards.greenhouse.io/acommerce) |
+| StraitsX | [Greenhouse](https://job-boards.greenhouse.io/straitsx) |
+
+The same panel links to candidate searches at [LinkedIn Jobs](https://www.linkedin.com/jobs/search/?location=Indonesia), [Jobstreet](https://id.jobstreet.com/jobs), [Glints](https://glints.com/id/en/opportunities/jobs/explore), [Kalibrr](https://www.kalibrr.id/home/all-jobs), [Karirhub Kemnaker](https://karirhub.kemnaker.go.id/lowongan-dalam-negeri/lowongan), [Indeed Indonesia](https://id.indeed.com/), and [Loker.id](https://www.loker.id/). Save a vacancy you find with **Add one job manually** or **Import CSV**. These browser links provide manual coverage. LinkedIn's documented partner API publishes jobs. Jobstreet requires permission for automated collection. No public read API for Glints or Kalibrr was verified. [LinkedIn Job Posting API](https://learn.microsoft.com/en-us/linkedin/talent/job-postings/api/overview) · [Jobstreet website terms](https://id.jobstreet.com/terms/en) · [Kalibrr Indonesia site migration](https://jobseekerkit.kalibrr.com/post/jobseekers-user-guide-mengakses-kalibrr-id-september-2026)
+
 ## Employer boards
 
 **Occupation vocabulary.** Outbound keyword searches use entries from the O*NET 30.0 Database, developed by the U.S. Department of Labor, Employment and Training Administration, and used under CC BY 4.0. The bundled `reported_titles.txt` contains the distinct reported job titles, sorted, with codes and survey metadata removed. The vocabulary selects search terms only. Local matching can also use titles, skills and phrases outside this vocabulary. [O*NET source file](https://www.onetcenter.org/dl_files/database/db_30_0_text/Sample%20of%20Reported%20Titles.txt) · [License](https://creativecommons.org/licenses/by/4.0/)

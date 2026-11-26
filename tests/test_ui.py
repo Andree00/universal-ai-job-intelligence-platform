@@ -40,6 +40,30 @@ def test_workspace_renders_on_clean_start(app):
         _navigate(app, page)
 
 
+def test_indonesia_source_setup_preserves_boards_and_runs_discovery(app, monkeypatch):
+    store = Store()
+    store.save_preferences({**store.preferences(), "boards": [{"source": "Greenhouse", "board": "xendit"}]})
+    _navigate(app, "Search Preferences")
+    assert any("www.kalibrr.id" in element.value for element in app.markdown)
+    _widget(app.button, "Add Indonesia employer boards").click().run()
+    assert not app.exception and _widget(app.button, "Add Indonesia employer boards").disabled
+    collected = []
+
+    def collect(source, board):
+        collected.append((source, board))
+        return []
+
+    monkeypatch.setattr(sources, "collect", collect)
+    _widget(app.button, "Run research now").click().run()
+    assert not app.exception and store.runs()[0]["status"] == "Completed"
+    assert collected == [
+        ("Greenhouse", "xendit"),
+        ("Lever", "GoToGroup"),
+        ("Greenhouse", "acommerce"),
+        ("Greenhouse", "straitsx"),
+    ]
+
+
 def test_research_workspace_tracks_and_reviews_listings(app, tmp_path, monkeypatch):
     store = Store()
 

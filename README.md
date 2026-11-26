@@ -17,6 +17,8 @@ Open the loopback address Streamlit prints. In **CV Profile**, upload a PDF, DOC
 
 Research automatically checks public multi-employer job feeds and searches using public occupation titles identified locally from your CV. The original CV and contact details stay on your computer during job discovery. You can optionally follow an employer's Greenhouse, Lever or Ashby board or import a listing. Each result links to its source. [Job sources and coverage](docs/DATA_SOURCES.md)
 
+For Indonesia, open **Search Preferences → Sources and import → Find jobs in Indonesia**. Add the employer boards to collect listings automatically, or open LinkedIn Jobs, Jobstreet, Glints, Kalibrr and other Indonesian job sites and import vacancies you find. [Indonesia source coverage](docs/DATA_SOURCES.md#indonesia-job-discovery)
+
 ## Local data and privacy
 
 By default, the database and generated backups/exports live in `%LOCALAPPDATA%\JobIntelligence`. Set `JOBINTEL_HOME` before starting the app or CLI to choose another data directory. Keep that directory private to your Windows account: it can contain CV text, job records, application notes, alerts, settings, AI usage records and cached responses. The app is intended for one person on their own computer; it has no sign-in or multi-user access controls.
