@@ -11,7 +11,8 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import sources
-from .indonesia_search import search_indonesia
+from .indonesia_search import EMPLOYER_BOARDS, search_indonesia
+from .marketplace_search import search_karirhub, search_loker
 from .store import canonical_url
 
 _SMART_BOARDS = ("Grab", "Cermaticom", "CarousellGroup", "BoschGroup", "NielsenIQ", "Devoteam")
@@ -35,15 +36,17 @@ _BROWSE_PAGES = {
     "search",
     "search-results",
 }
-_ATS_HOSTS = {
-    "apply.workable.com",
-    "jobs.ashbyhq.com",
-    "jobs.lever.co",
-    "jobs.eu.lever.co",
-    "jobs.smartrecruiters.com",
-    "boards.greenhouse.io",
-    "job-boards.greenhouse.io",
-}
+_GREENHOUSE_HOSTS = {"boards.greenhouse.io", "job-boards.greenhouse.io", "job-boards.eu.greenhouse.io"}
+_LEVER_HOSTS = {"jobs.lever.co", "jobs.eu.lever.co"}
+_ATS_HOSTS = (
+    _GREENHOUSE_HOSTS
+    | _LEVER_HOSTS
+    | {
+        "apply.workable.com",
+        "jobs.ashbyhq.com",
+        "jobs.smartrecruiters.com",
+    }
+)
 _BOARD_NAMES = {"glints.com": "Glints", "dealls.com": "Dealls", "jobs.smartrecruiters.com": "SmartRecruiters"}
 _SEARCH_WORDS = re.compile(r"[^\W_]+(?:[+#]+)?")
 _STOP_WORDS = frozenset(
@@ -130,20 +133,27 @@ def _words(value):
     return set(_SEARCH_WORDS.findall(value.casefold())) - _STOP_WORDS
 
 
-def _topic_terms(query):
+def _primary_terms(query):
     ignored = _STOP_WORDS | _PLACE_WORDS | _ARRANGEMENTS
-    return list(
+    topics = list(
         dict.fromkeys(
             word
             for word in _SEARCH_WORDS.findall(query.casefold())
             if word not in ignored and not word.isdecimal()
         )
     )
+    return [word for word in topics if word not in _ROLE_MODIFIERS] or topics
+
+
+def _indonesian_place_terms(place):
+    terms = _words(place)
+    if terms & _PLACE_WORDS:
+        terms.add("indonesia")
+    return terms
 
 
 def _marketplace_postings(query, limit):
-    topics = _topic_terms(query)
-    primary_topics = [word for word in topics if word not in _ROLE_MODIFIERS] or topics
+    primary_topics = _primary_terms(query)
     leads = search_indonesia(primary_topics[0] if primary_topics else query, limit=limit)
     requested_places = _words(query) & (_PLACE_WORDS - {"indonesia"})
     if requested_places:
@@ -154,12 +164,29 @@ def _marketplace_postings(query, limit):
     return leads
 
 
+def _site_postings(search, query, limit, *, domestic=False, location_search=False):
+    terms = _words(query)
+    requested_places = terms & _PLACE_WORDS
+    if domestic:
+        requested_places.discard("indonesia")
+    requested_arrangements = terms & _ARRANGEMENTS
+    keywords = _primary_terms(query)
+    browse_cities = requested_places - {"indonesia"}
+    options = {"location": next(iter(browse_cities))} if location_search and len(browse_cities) == 1 else {}
+    leads = search(" ".join(keywords), limit=20, **options)
+    return [
+        lead
+        for lead in leads
+        if requested_places <= _indonesian_place_terms(lead.get("location", ""))
+        and (not requested_arrangements or lead.get("arrangement", "").casefold() in requested_arrangements)
+    ][:limit]
+
+
 def _employer_postings(board, query, limit):
-    topics = _topic_terms(query)
     terms = _words(query)
     requested_places = terms & _PLACE_WORDS
     requested_arrangements = terms & _ARRANGEMENTS
-    primary_topics = [word for word in topics if word not in _ROLE_MODIFIERS] or topics
+    primary_topics = _primary_terms(query)
     params = {"destination": "PUBLIC", "limit": 80}
     if requested_places:
         params["country"] = "id"
@@ -223,6 +250,43 @@ def _employer_postings(board, query, limit):
     return [lead for _, lead in sorted(ranked, key=lambda item: item[0], reverse=True)[:limit]]
 
 
+def _board_postings(employer, source, board, query, limit):
+    with sources.request_budget(max_requests=3, max_runtime_seconds=_DEADLINE_SECONDS, max_attempts=1):
+        jobs = sources.collect(source, board)
+    terms = _words(query)
+    requested_places = terms & _PLACE_WORDS
+    requested_arrangements = terms & _ARRANGEMENTS
+    keywords = set(_primary_terms(query))
+    ranked = []
+    for job in jobs:
+        place = job["location"]
+        arrangement = job["arrangement"] if job["arrangement"] != "Unknown" else ""
+        if requested_places and not requested_places <= _indonesian_place_terms(place):
+            continue
+        if requested_arrangements and arrangement.casefold() not in requested_arrangements:
+            continue
+        title = job["title"]
+        title_matches = len(keywords & _words(title))
+        employer_matches = len(keywords & (_words(employer) | _words(job["employer"])))
+        if keywords and not (title_matches or employer_matches or keywords <= _words(job["description"])):
+            continue
+        ranked.append(
+            (
+                (title_matches, employer_matches, job["posted_at"] or ""),
+                {
+                    "title": title,
+                    "source": source,
+                    "employer": employer,
+                    "location": place,
+                    "arrangement": arrangement,
+                    "snippet": " · ".join(filter(None, (place, arrangement, job["employment_type"]))),
+                    "url": job["url"],
+                },
+            )
+        )
+    return [lead for _, lead in sorted(ranked, key=lambda item: item[0], reverse=True)[:limit]]
+
+
 def _web_postings(query, key, limit):
     payload = _get_json(
         _BRAVE_API,
@@ -275,6 +339,14 @@ def _listing_identity(url):
         posting = re.match(r"^/([^/]+)/([0-9]+)(?:[-/]|$)", parsed.path)
         if posting:
             return f"smartrecruiters:{posting[1].casefold()}:{posting[2]}"
+    if parsed.hostname in _GREENHOUSE_HOSTS:
+        posting = re.fullmatch(r"/([^/]+)/jobs/([0-9]+)/?", parsed.path)
+        if posting:
+            return f"greenhouse:{posting[1].casefold()}:{posting[2]}"
+    if parsed.hostname in _LEVER_HOSTS:
+        posting = re.fullmatch(r"/([^/]+)/([a-zA-Z0-9_-]+)(?:/apply)?/?", parsed.path)
+        if posting:
+            return f"lever:{parsed.hostname}:{posting[1].casefold()}:{posting[2].casefold()}"
     return canonical_url(url)
 
 
@@ -288,11 +360,19 @@ def search_jobs(query: str, *, limit: int = 20) -> list[dict[str, str]]:
     key = os.getenv(_KEY_ENV, "").strip()
     errors = []
     groups = []
-    with ThreadPoolExecutor(max_workers=len(_SMART_BOARDS) + 2) as pool:
-        requests = [pool.submit(_marketplace_postings, query, limit)]
+    with ThreadPoolExecutor(max_workers=len(_SMART_BOARDS) + len(EMPLOYER_BOARDS) + 4) as pool:
+        requests = [
+            pool.submit(_marketplace_postings, query, limit),
+            pool.submit(_site_postings, search_loker, query, limit, location_search=True),
+            pool.submit(_site_postings, search_karirhub, query, limit, domestic=True),
+        ]
         if key:
             requests.append(pool.submit(_web_postings, query, key, limit))
         requests.extend(pool.submit(_employer_postings, board, query, limit) for board in _SMART_BOARDS)
+        requests.extend(
+            pool.submit(_board_postings, employer, source, board, query, limit)
+            for employer, source, board in EMPLOYER_BOARDS
+        )
         for request in requests:
             try:
                 groups.append(request.result())
@@ -306,5 +386,6 @@ def search_jobs(query: str, *, limit: int = 20) -> list[dict[str, str]]:
     for row in zip_longest(*groups):
         for lead in filter(None, row):
             key = _listing_identity(lead["url"])
-            leads[key] = lead | leads.get(key, {})
+            previous = leads.get(key, {})
+            leads[key] = previous | lead if lead["source"] in sources.SOURCES else lead | previous
     return list(leads.values())[:limit]

@@ -1,4 +1,4 @@
-"""Discover individual postings from the public Dealls search page."""
+"""Public Dealls search and the curated Indonesia employer boards."""
 
 import re
 from html.parser import HTMLParser
@@ -7,6 +7,13 @@ from time import monotonic
 from urllib.parse import urlencode, urljoin, urlsplit
 
 from jobintel.sources import SourceError, _read_html
+
+EMPLOYER_BOARDS = (
+    ("GoTo Group", "Lever", "GoToGroup"),
+    ("Xendit", "Greenhouse", "xendit"),
+    ("aCommerce", "Greenhouse", "acommerce"),
+    ("StraitsX", "Greenhouse", "straitsx"),
+)
 
 _DEALLS = "https://dealls.com"
 _LISTING_PATH = re.compile(r"/(?:en/)?loker/[a-zA-Z0-9_.%-]+~[a-zA-Z0-9_.%-]+")

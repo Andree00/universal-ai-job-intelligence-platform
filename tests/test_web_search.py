@@ -1,7 +1,14 @@
 import pytest
 
-from jobintel import web_search
+from jobintel import sources, web_search
+from jobintel.indonesia_search import EMPLOYER_BOARDS
 from jobintel.sources import SourceError
+
+
+@pytest.fixture(autouse=True)
+def offline_marketplace_searches(monkeypatch):
+    monkeypatch.setattr(web_search, "search_loker", lambda *args, **kwargs: [])
+    monkeypatch.setattr(web_search, "search_karirhub", lambda *args, **kwargs: [])
 
 
 def _posting(identifier, title, *, city, country="id", remote=False, visibility="PUBLIC"):
@@ -17,6 +24,7 @@ def _posting(identifier, title, *, city, country="id", remote=False, visibility=
 def test_search_combines_marketplace_and_employer_results(monkeypatch):
     monkeypatch.delenv(web_search._KEY_ENV, raising=False)
     monkeypatch.setattr(web_search, "_SMART_BOARDS", ("ExampleCompany",))
+    monkeypatch.setattr(web_search, "EMPLOYER_BOARDS", ())
     marketplace = {
         "title": "Senior Backend Developer",
         "url": "https://dealls.com/loker/backend-developer~example",
@@ -75,6 +83,7 @@ def test_remote_employer_search_uses_worldwide_boards_and_public_remote_evidence
 def test_configured_web_index_keeps_listing_links_and_deduplicates_employer_results(monkeypatch):
     monkeypatch.setenv(web_search._KEY_ENV, "test-key")
     monkeypatch.setattr(web_search, "_SMART_BOARDS", ("ExampleCompany",))
+    monkeypatch.setattr(web_search, "EMPLOYER_BOARDS", ())
     monkeypatch.setattr(web_search, "search_indonesia", lambda query, limit: [])
     glints = "https://glints.com/id/en/opportunities/jobs/backend-engineer/abcd1234"
     smart = "https://jobs.smartrecruiters.com/ExampleCompany/101-backend-developer"
@@ -106,6 +115,130 @@ def test_configured_web_index_keeps_listing_links_and_deduplicates_employer_resu
     ]
 
 
+def test_search_uses_indonesia_employer_boards_without_setup(monkeypatch):
+    monkeypatch.delenv(web_search._KEY_ENV, raising=False)
+    monkeypatch.setattr(web_search, "_SMART_BOARDS", ())
+    monkeypatch.setattr(web_search, "search_indonesia", lambda query, limit: [])
+    board_requests = []
+
+    def collect(source, board):
+        budget = sources._RUN_BUDGET.get()
+        assert budget.max_requests == 3
+        assert budget.max_attempts == 1
+        assert 0 < budget.deadline - web_search.monotonic() <= web_search._DEADLINE_SECONDS
+        board_requests.append((source, board))
+        host = "jobs.lever.co" if source == "Lever" else "job-boards.greenhouse.io"
+        path = board if source == "Lever" else f"{board}/jobs"
+        listing = {
+            "title": "Backend Engineer",
+            "employer": board,
+            "location": "Jakarta",
+            "arrangement": "Hybrid",
+            "employment_type": "Full-time",
+            "description": "Build backend systems.",
+            "posted_at": None,
+            "url": f"https://{host}/{path}/101",
+        }
+        return [
+            listing,
+            {**listing, "url": f"https://{host}/{path}/102", "location": "Singapore"},
+            {**listing, "url": f"https://{host}/{path}/103", "arrangement": "Unknown"},
+            {**listing, "url": f"https://{host}/{path}/104", "title": "Designer", "description": ""},
+        ]
+
+    monkeypatch.setattr(sources, "collect", collect)
+    results = web_search.search_jobs("Hybrid backend Indonesia")
+    assert sorted(board_requests) == sorted((source, board) for _, source, board in EMPLOYER_BOARDS)
+    assert [(lead["employer"], lead["source"]) for lead in results] == [
+        (name, source) for name, source, _ in EMPLOYER_BOARDS
+    ]
+    assert all(lead["snippet"] == "Jakarta · Hybrid · Full-time" for lead in results)
+    assert all(lead["url"].endswith("/101") for lead in results)
+
+
+def test_official_board_lead_takes_precedence_over_index_alias(monkeypatch):
+    monkeypatch.setenv(web_search._KEY_ENV, "test-key")
+    monkeypatch.setattr(web_search, "_SMART_BOARDS", ())
+    monkeypatch.setattr(web_search, "EMPLOYER_BOARDS", (("StraitsX", "Greenhouse", "straitsx"),))
+    monkeypatch.setattr(web_search, "search_indonesia", lambda query, limit: [])
+    monkeypatch.setattr(
+        sources,
+        "_read_json",
+        lambda *_: {
+            "jobs": [
+                {
+                    "id": 101,
+                    "title": "Backend Engineer",
+                    "absolute_url": "https://job-boards.eu.greenhouse.io/straitsx/jobs/101",
+                    "location": {"name": "Jakarta, Indonesia"},
+                },
+            ],
+            "meta": {"total": 1},
+        },
+    )
+    monkeypatch.setattr(
+        web_search,
+        "_get_json",
+        lambda *args, **kwargs: {
+            "web": {
+                "results": [
+                    {
+                        "title": "Indexed job",
+                        "url": "https://boards.greenhouse.io/straitsx/jobs/101?gh_src=index",
+                    },
+                ],
+            },
+        },
+    )
+
+    assert web_search.search_jobs("backend Jakarta") == [
+        {
+            "title": "Backend Engineer",
+            "url": "https://job-boards.eu.greenhouse.io/straitsx/jobs/101",
+            "source": "Greenhouse",
+            "employer": "StraitsX",
+            "location": "Jakarta, Indonesia",
+            "arrangement": "",
+            "snippet": "Jakarta, Indonesia",
+        },
+    ]
+
+
+def test_search_uses_loker_and_karirhub_with_published_filters(monkeypatch):
+    monkeypatch.delenv(web_search._KEY_ENV, raising=False)
+    monkeypatch.setattr(web_search, "_SMART_BOARDS", ())
+    monkeypatch.setattr(web_search, "EMPLOYER_BOARDS", ())
+    monkeypatch.setattr(web_search, "search_indonesia", lambda query, limit: [])
+    loker = {
+        "title": "Backend Engineer",
+        "source": "Loker.id",
+        "url": "https://www.loker.id/technology/backend-engineer.html",
+        "location": "Jakarta Utara",
+        "arrangement": "Hybrid",
+        "snippet": "Jakarta Utara · Hybrid",
+    }
+    partner = {
+        "title": "Backend Engineer",
+        "source": "Glints TapLoker via Karirhub",
+        "url": "https://karirhub.kemnaker.go.id/lowongan-dalam-negeri/lowongan/backend-engineer",
+        "snippet": "",
+    }
+
+    def search_loker(query, *, limit, location=""):
+        assert (query, location) in {("backend", "jakarta"), ("backend", ""), ("", "jakarta")}
+        return [loker, {**loker, "url": loker["url"].replace("backend", "backend-2"), "location": "Medan"}]
+
+    def search_karirhub(query, *, limit):
+        assert query in {"backend", ""}
+        return [partner]
+
+    monkeypatch.setattr(web_search, "search_loker", search_loker)
+    monkeypatch.setattr(web_search, "search_karirhub", search_karirhub)
+    assert web_search.search_jobs("hybrid backend Jakarta") == [loker]
+    assert web_search.search_jobs("Jakarta") == [loker]
+    assert web_search.search_jobs("backend Indonesia", limit=2) == [loker, partner]
+
+
 def test_search_handles_partial_and_total_provider_failures(monkeypatch):
     monkeypatch.delenv(web_search._KEY_ENV, raising=False)
     monkeypatch.setattr(web_search, "_SMART_BOARDS", ("ExampleCompany",))
@@ -114,6 +247,9 @@ def test_search_handles_partial_and_total_provider_failures(monkeypatch):
         raise SourceError("timeout", "Provider timed out.")
 
     monkeypatch.setattr(web_search, "search_indonesia", unavailable)
+    monkeypatch.setattr(web_search, "search_loker", unavailable)
+    monkeypatch.setattr(web_search, "search_karirhub", unavailable)
+    monkeypatch.setattr(sources, "collect", unavailable)
     monkeypatch.setattr(web_search, "_get_json", lambda *args, **kwargs: {"content": []})
     assert web_search.search_jobs("backend") == []
     monkeypatch.setattr(web_search, "_get_json", unavailable)

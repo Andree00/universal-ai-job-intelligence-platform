@@ -16,6 +16,7 @@ import streamlit as st
 
 from jobintel.currencies import currency_selectbox
 from jobintel.cv import extract_profile, parse_cv
+from jobintel.indonesia_search import EMPLOYER_BOARDS
 from jobintel.intelligence import DEFAULT_WEIGHTS, assess, generate_queries, matches_search, salary_details
 from jobintel.options import render_options
 from jobintel.reports import csv_bytes, csv_zip, report_groups, xlsx_bytes
@@ -25,12 +26,6 @@ from jobintel.sources import SOURCES, SourceError
 from jobintel.store import ARRANGEMENTS, LIFECYCLES, STATUSES
 from jobintel.web_search import search_jobs
 
-_INDONESIA_BOARDS = (
-    ("GoTo Group", "Lever", "GoToGroup"),
-    ("Xendit", "Greenhouse", "xendit"),
-    ("aCommerce", "Greenhouse", "acommerce"),
-    ("StraitsX", "Greenhouse", "straitsx"),
-)
 _INDONESIA_SEARCH_LINKS = {
     "LinkedIn Jobs": "https://www.linkedin.com/jobs/search/?location=Indonesia",
     "Jobstreet": "https://id.jobstreet.com/jobs",
@@ -217,7 +212,7 @@ def _go(page, label, key):
 
 def _web_search(store):
     st.subheader("Search across job sites")
-    st.caption("Search Dealls and selected employer career sites in one step.")
+    st.caption("Search Dealls, Loker.id, Karirhub and selected employer career sites in one step.")
     with st.form("web_job_search", border=False):
         query = st.text_input(
             "Job title, keywords or location",
@@ -225,7 +220,8 @@ def _web_search(store):
             placeholder="e.g. data analyst Jakarta",
             key="web_job_query_input",
             max_chars=500,
-            help="Your entered terms are sent to public job sites and any configured search provider.",
+            help="Dealls, Loker.id, SmartRecruiters and any configured web search provider receive search terms. "
+            "The app matches Karirhub, Lever and Greenhouse listings on this computer.",
         )
         submitted = st.form_submit_button("Search job sites", type="primary")
     if submitted:
@@ -764,10 +760,10 @@ def _indonesia_sources(store, prefs):
     configured = {(entry["source"], entry["board"].casefold()) for entry in boards}
     starter = [
         {"source": source, "board": board}
-        for _, source, board in _INDONESIA_BOARDS
+        for _, source, board in EMPLOYER_BOARDS
         if (source, board.casefold()) not in configured
     ]
-    names = ", ".join(name for name, _, _ in _INDONESIA_BOARDS)
+    names = ", ".join(name for name, _, _ in EMPLOYER_BOARDS)
     st.caption(
         f"Follow {names} to collect their public vacancies on your next run. These boards also publish "
         "jobs in other countries. Use Target locations to narrow results by the country or city listed."
