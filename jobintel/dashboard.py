@@ -9,6 +9,7 @@ from collections import Counter, defaultdict
 from datetime import date
 from html import escape
 from pathlib import PureWindowsPath
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import streamlit as st
@@ -20,8 +21,9 @@ from jobintel.options import render_options
 from jobintel.reports import csv_bytes, csv_zip, report_groups, xlsx_bytes
 from jobintel.review import render_review
 from jobintel.service import PUBLIC_SOURCES, discover, import_jobs
-from jobintel.sources import SOURCES
+from jobintel.sources import SOURCES, SourceError
 from jobintel.store import ARRANGEMENTS, LIFECYCLES, STATUSES
+from jobintel.web_search import search_jobs
 
 _INDONESIA_BOARDS = (
     ("GoTo Group", "Lever", "GoToGroup"),
@@ -213,6 +215,77 @@ def _go(page, label, key):
     st.button(label, key=key, on_click=lambda: st.session_state.update(workspace_page=page))
 
 
+def _web_search(store):
+    st.subheader("Search across job sites")
+    st.caption("Search Dealls and selected employer career sites in one step.")
+    with st.form("web_job_search", border=False):
+        query = st.text_input(
+            "Job title, keywords or location",
+            value=st.session_state.get("web_job_query", ""),
+            placeholder="e.g. data analyst Jakarta",
+            key="web_job_query_input",
+            max_chars=500,
+            help="Your entered terms are sent to public job sites and any configured search provider.",
+        )
+        submitted = st.form_submit_button("Search job sites", type="primary")
+    if submitted:
+        query = query.strip()
+        st.session_state.web_job_query = query
+        st.session_state.pop("web_job_results", None)
+        st.session_state.pop("web_job_import", None)
+        st.session_state.pop("web_job_error", None)
+        if not query:
+            st.error("Enter a job title, keyword or location.")
+            return
+        with st.spinner("Searching job sites…"):
+            try:
+                st.session_state.web_job_results = search_jobs(query)
+            except SourceError as exc:
+                st.session_state.web_job_error = str(exc)
+    results = st.session_state.get("web_job_results")
+    error = st.session_state.get("web_job_error")
+    if error is not None:
+        st.error(error)
+    elif results == []:
+        st.info("No listing links were found. Try a shorter job title or a broader location.")
+    elif results:
+        _web_search_results(store, results)
+    previous_query = st.session_state.get("web_job_query")
+    if previous_query:
+        keywords = urlencode({"keywords": "-".join(previous_query.lower().split())})
+        st.link_button("Continue this search on Glints", f"https://glints.com/id/en/explore?{keywords}")
+
+
+def _web_search_results(store, results):
+    st.caption("Search results are leads. Open a listing to check its current status and details.")
+    st.dataframe(
+        [
+            {
+                "Listing": row["title"],
+                "Link": row["url"],
+                "Source": row["source"],
+                "Employer": row.get("employer") or "",
+                "Location": row.get("location") or "",
+                "Preview": row["snippet"],
+            }
+            for row in results
+        ],
+        hide_index=True,
+        column_config={"Link": st.column_config.LinkColumn("Link", display_text="Open listing")},
+    )
+    with st.expander("Save a listing to Job Explorer"):
+        st.caption("Open the source first to confirm the employer and other details before saving.")
+        picked = st.selectbox(
+            "Choose a listing",
+            range(len(results)),
+            format_func=lambda index: f"{results[index]['title']} · {results[index]['source']}",
+            index=None,
+        )
+        if picked is not None:
+            _manual_job(store, lead=results[picked], result_key="web_job_import")
+        _show_feedback(st.session_state.get("web_job_import"))
+
+
 def _overview(store):
     profile = store.active_profile()
     prefs = store.preferences()
@@ -223,6 +296,7 @@ def _overview(store):
         "Collect opportunities, understand how they fit your background, and track your next move.",
         "Job Intelligence",
     )
+    _web_search(store)
     lifecycle = Counter(job.get("lifecycle") for job in jobs)
     columns = st.columns(5)
     columns[0].metric("Jobs collected", len(jobs))
@@ -711,7 +785,7 @@ def _indonesia_sources(store, prefs):
 
 def _source_links():
     st.caption(
-        "Public listings from " + " · ".join(f"[{name}]({link})" for name, link in PUBLIC_SOURCES.items())
+        "Research run feeds · " + " · ".join(f"[{name}]({link})" for name, link in PUBLIC_SOURCES.items())
     )
 
 
@@ -778,22 +852,23 @@ def _imports(store):
     _show_feedback(st.session_state.get("import_result"))
 
 
-def _import(store, data):
+def _import(store, data, *, result_key="import_result"):
     try:
-        st.session_state.import_result = import_jobs(store, data)
+        st.session_state[result_key] = import_jobs(store, data)
     except (OSError, sqlite3.Error, ValueError) as exc:
         st.error(f"Listings could not be imported. {exc}")
     else:
         st.rerun()
 
 
-def _manual_job(store):
-    with st.form("manual_job", clear_on_submit=True):
+def _manual_job(store, *, lead=None, result_key="import_result"):
+    lead = lead or {}
+    with st.form(f"manual_job_{lead['url']}" if lead else "manual_job", clear_on_submit=True):
         left, right = st.columns(2)
-        title = left.text_input("Job title")
-        employer = right.text_input("Employer")
-        url = st.text_input("Original listing URL", placeholder="https://")
-        location = left.text_input("Location")
+        title = left.text_input("Job title", value=lead.get("title", ""))
+        employer = right.text_input("Employer", value=lead.get("employer") or "")
+        url = st.text_input("Original listing URL", value=lead.get("url", ""), placeholder="https://")
+        location = left.text_input("Location", value=lead.get("location") or "")
         arrangement = right.selectbox("Arrangement", ("Unknown", "Remote", "Hybrid", "Onsite"))
         description = st.text_area("Job description")
         if st.form_submit_button("Add listing"):
@@ -801,7 +876,7 @@ def _manual_job(store):
             writer = csv.writer(example)
             writer.writerow(("title", "employer", "url", "location", "arrangement", "description"))
             writer.writerow((title, employer, url, location, arrangement, description))
-            _import(store, example.getvalue().encode("utf-8"))
+            _import(store, example.getvalue().encode("utf-8"), result_key=result_key)
 
 
 def _schedule(store, prefs):

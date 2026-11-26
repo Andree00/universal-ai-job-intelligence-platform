@@ -184,10 +184,18 @@ def _retry_wait(header, attempt):
 
 
 def _read_json(url, deadline, *, validators=None):
+    return _read_response(url, deadline, "application/json", json.loads, "JSON", validators=validators)
+
+
+def _read_html(url, deadline):
+    return _read_response(url, deadline, "text/html", lambda body: body.decode("utf-8"), "HTML")
+
+
+def _read_response(url, deadline, content_type, decode, format_name, *, validators=None):
     request = Request(
         url,
         headers={
-            "Accept": "application/json",
+            "Accept": content_type,
             "User-Agent": "JobIntel/1.0 (public job listings)",
         },
     )
@@ -210,15 +218,15 @@ def _read_json(url, deadline, *, validators=None):
         wait = _retry_wait(None, attempt)
         try:
             with _OPENER.open(request, timeout=min(_TIMEOUT, remaining)) as response:
-                if response.headers.get_content_type() != "application/json":
-                    raise SourceError("invalid_response", "The board did not return JSON.")
+                if response.headers.get_content_type() != content_type:
+                    raise SourceError("invalid_response", f"The board did not return {format_name}.")
                 chunks = bytearray()
                 while monotonic() < deadline:
                     chunk = response.read1(64 * 1024)
                     if not chunk:
                         if monotonic() >= deadline:
                             raise _time_error(deadline)
-                        parsed = json.loads(chunks)
+                        parsed = decode(chunks)
                         if validators is not None:
                             validators.update(
                                 etag=response.headers.get("ETag"),
@@ -262,7 +270,7 @@ def _read_json(url, deadline, *, validators=None):
         except SourceError:
             raise
         except (RecursionError, ValueError) as error:
-            raise SourceError("invalid_response", "The board returned invalid JSON.") from error
+            raise SourceError("invalid_response", f"The board returned invalid {format_name}.") from error
         except (URLError, OSError, HTTPException):
             failure = SourceError("network", "Could not connect to the public board or read its response.")
         if monotonic() >= deadline:

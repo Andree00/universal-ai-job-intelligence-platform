@@ -13,11 +13,15 @@ py -V:Astral/CPython3.12.16 -m venv .venv
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-Open the loopback address Streamlit prints. In **CV Profile**, upload a PDF, DOCX or TXT file, or paste your résumé, then choose **Save CV**. This creates an active local profile. Click **Run research now** on that page. **View research results** opens the matching jobs from that run. You can refine roles, locations and salary in **Search Preferences** at any time.
+Open the loopback address Streamlit prints. On **Overview**, enter a role, keywords or location in **Search across job sites**, then choose **Search job sites**. For example, try `data analyst Jakarta`. Each lead shows its source and links to the listing. Open the listing to check its current status and details. Use **Save a listing to Job Explorer** to review and add a lead to your workspace. The search sends only your entered terms to public job services and keeps the results in this browser session until you save a listing.
+
+The default search checks Dealls and selected public employer career sites, including Grab and Cermati. It needs no source setup. To also search indexed vacancies from Glints and other supported job sites, set the optional `JOBINTEL_BRAVE_SEARCH_KEY` environment variable before launching Streamlit. When configured, Brave Search also receives your entered keywords. Coverage depends on the public sites and search index.
+
+For CV-based matching, go to **CV Profile** and upload a PDF, DOCX or TXT file, or paste your résumé, then choose **Save CV**. This creates an active local profile. Click **Run research now** on that page. **View research results** opens the matching jobs from that run. You can refine roles, locations and salary in **Search Preferences** at any time.
 
 Research automatically checks public multi-employer job feeds and searches using public occupation titles identified locally from your CV. The original CV and contact details stay on your computer during job discovery. You can optionally follow an employer's Greenhouse, Lever or Ashby board or import a listing. Each result links to its source. [Job sources and coverage](docs/DATA_SOURCES.md)
 
-For Indonesia, open **Search Preferences → Sources and import → Find jobs in Indonesia**. Add the employer boards to collect listings automatically, or open LinkedIn Jobs, Jobstreet, Glints, Kalibrr and other Indonesian job sites and import vacancies you find. [Indonesia source coverage](docs/DATA_SOURCES.md#indonesia-job-discovery)
+For an Indonesia search, include a city or `Indonesia` in your query. **Continue this search on Glints** opens the same keywords on Glints. **Search Preferences → Sources and import → Find jobs in Indonesia** also offers employer boards for recurring research and direct links to Indonesian job sites. [Indonesia source coverage](docs/DATA_SOURCES.md#indonesia-job-discovery)
 
 ## Local data and privacy
 

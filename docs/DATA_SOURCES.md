@@ -1,5 +1,13 @@
 # Job data sources
 
+## Search across job sites
+
+The Overview search uses the terms entered in that field. Dealls receives a role or skill keyword. The [SmartRecruiters public Posting API](https://developers.smartrecruiters.com/reference/v1listpostings) searches published postings from Grab, Cermati.com, Carousell Group, Bosch Group, NielsenIQ and Devoteam. A supported Indonesian city or country term such as Jakarta or Indonesia narrows employer postings to Indonesia. Otherwise the employer search covers the locations available on those boards. Remote and hybrid matches use the arrangement the employer published. Check the source listing for cross-border eligibility.
+
+Set `JOBINTEL_BRAVE_SEARCH_KEY` in the application process environment to include results from the [Brave Web Search API](https://api-dashboard.search.brave.com/app/documentation/web-search). Brave can return indexed pages from Glints, other job sites and employers beyond the keyless sources. The app sends the field's query with a jobs keyword and makes one Brave API request per submitted search when configured. Provider charges may apply. Glints is also available through a browser search link.
+
+Search results show source links and available previews. Open the listing to verify that it is current and review the employer, compensation and requirements before saving it to Job Explorer. The saved CV and profile stay on the computer.
+
 ## Public discovery feeds
 
 Public discovery fetches jobs from multiple employers without API keys or employer board slugs. Arbeitnow and Jobicy receive fixed feed requests and pagination parameters. Himalayas and Get on Board receive up to two public occupation labels chosen locally. The CV document, contact details and free-form CV text stay on the computer.
