@@ -7,15 +7,43 @@ from . import listing_pages, sources
 
 MAX_PAGE_BYTES = 20 * 1024 * 1024
 _SITES = (
-    ("LinkedIn Jobs", {"linkedin.com", "www.linkedin.com", "id.linkedin.com"},
-     r"/jobs/view/(?:[^/]+-)?(?P<id>\d+)"),
-    ("Jobstreet", {"id.jobstreet.com", "jobstreet.co.id", "www.jobstreet.co.id"},
-     r"/(?:id/|en/)?job/(?P<id>\d+)"),
-    ("Glints", {"glints.com", "www.glints.com"}, r"/(?:[a-z]{2}/){0,2}opportunities/jobs/[^/]+/(?P<id>[\da-zA-Z-]+)"),
-    ("Kalibrr", {"kalibrr.id", "www.kalibrr.id", "kalibrr.com", "www.kalibrr.com"},
-     r"/(?:[a-z]{2}(?:-[A-Z]{2})?/)?c/[^/]+/jobs/(?P<id>\d+)(?:/[^/]+)?"),
+    (
+        "LinkedIn Jobs",
+        {"linkedin.com", "www.linkedin.com", "id.linkedin.com"},
+        r"/jobs/view/(?:[^/]+-)?(?P<id>\d+)",
+    ),
+    (
+        "Jobstreet",
+        {"id.jobstreet.com", "jobstreet.co.id", "www.jobstreet.co.id"},
+        r"/(?:id/|en/)?job/(?P<id>\d+)",
+    ),
+    (
+        "Glints",
+        {"glints.com", "www.glints.com"},
+        r"/(?:[a-z]{2}/){0,2}opportunities/jobs/[^/]+/(?P<id>[\da-zA-Z-]+)",
+    ),
+    (
+        "Kalibrr",
+        {"kalibrr.id", "www.kalibrr.id", "kalibrr.com", "www.kalibrr.com"},
+        r"/(?:[a-z]{2}(?:-[A-Z]{2})?/)?c/[^/]+/jobs/(?P<id>\d+)(?:/[^/]+)?",
+    ),
 )
-_VOID = set("area base br col embed hr img input link meta param source track wbr".split())
+_VOID = {
+    "area",
+    "base",
+    "br",
+    "col",
+    "embed",
+    "hr",
+    "img",
+    "input",
+    "link",
+    "meta",
+    "param",
+    "source",
+    "track",
+    "wbr",
+}
 
 
 def _site_url(base, href):
@@ -52,7 +80,7 @@ class _SavedPage(listing_pages._StructuredData):
         self.hidden_tags = []
 
     def handle_comment(self, data):
-        if saved := re.fullmatch(r"\s*saved from url=\(\d+\)(https://\S+)\s*", data, re.I):
+        if saved := re.fullmatch(r"\s*saved from url=\(\d+\)(https://\S+)\s*", data, re.IGNORECASE):
             self.page_urls.append(saved[1])
 
     def handle_starttag(self, tag, attrs):
@@ -125,7 +153,9 @@ def parse_saved_page(content, original_url=""):
         title = _label(parts)
         if listing and title:
             source, job_id, url = listing
-            rows.setdefault((source, job_id), dict(title=title, url=url, source=source, page_status="Saved page"))
+            rows.setdefault(
+                (source, job_id), {"title": title, "url": url, "source": source, "page_status": "Saved page"}
+            )
     candidates = list(listing_pages._posting_candidates(page.blocks))
     for job in candidates:
         href = job.get("url") or job.get("mainEntityOfPage") or job.get("@id")
