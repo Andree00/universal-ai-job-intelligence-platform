@@ -12,6 +12,7 @@ from time import monotonic
 from urllib.parse import quote, urljoin
 
 import httpx
+import pycountry
 
 from . import sources
 from .store import canonical_url
@@ -288,8 +289,11 @@ def _name(value):
 
 
 def _country(value):
-    country = _name(value)
-    return "Indonesia" if country.upper() in {"ID", "IDN"} else country
+    name = _name(value)
+    code = name.upper()
+    field = {2: "alpha_2", 3: "alpha_3"}.get(len(code))
+    country = pycountry.countries.get(**{field: code}) if field else None
+    return getattr(country, "common_name", country.name) if country else name
 
 
 def _location(job):

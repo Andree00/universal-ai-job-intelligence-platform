@@ -355,3 +355,123 @@ def test_smartrecruiters_uses_total_and_deduplicates_overlapping_pages(monkeypat
     results = list(web_search._employer_postings("Example", "engineer", None))
     assert offsets == [0, 2]
     assert [lead["url"].rsplit("/", 1)[-1] for lead in results] == ["1", "2", "3"]
+
+
+def test_explicit_location_filters_employer_results_before_limiting(monkeypatch):
+    monkeypatch.delenv(web_search._KEY_ENV, raising=False)
+    monkeypatch.setattr(web_search, "_SMART_BOARDS", ("ExampleCompany",))
+    monkeypatch.setattr(web_search, "EMPLOYER_BOARDS", ())
+    monkeypatch.setattr(web_search, "search_indonesia", lambda query, limit: [])
+
+    def get_json(url, *, params, provider, **kwargs):
+        assert params["q"] == "backend engineer"
+        assert "country" not in params
+        offsets = {
+            0: [
+                _posting("1", "Backend Engineer", city="Vancouver", country="ca"),
+                _posting("2", "Backend Engineer, Toronto", city="Seattle", country="us"),
+            ],
+            2: [
+                _posting("3", "Backend Engineer", city="Toronto", country="ca"),
+                _posting("4", "Sales Manager", city="Toronto", country="ca"),
+            ],
+        }
+        return {"content": offsets[params["offset"]], "totalFound": 4}
+
+    monkeypatch.setattr(web_search, "_get_json", get_json)
+    leads = web_search.search_jobs("Backend Engineer", location=" Toronto, CA ", limit=1)
+    assert [(lead["url"].rsplit("/", 1)[-1], lead["location"]) for lead in leads] == [
+        ("3", "Toronto, Canada")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("local", "location", "expected_ids"),
+    [
+        (False, "Sao Paulo", [1]),
+        (False, "Canada", [2]),
+        (False, "Singapore", [3, 4]),
+        (True, "Singapore", []),
+        (True, "Jakarta", [3]),
+    ],
+)
+def test_explicit_location_uses_verified_workplace_evidence(monkeypatch, local, location, expected_ids):
+    monkeypatch.delenv(web_search._KEY_ENV, raising=False)
+    monkeypatch.setattr(web_search, "_SMART_BOARDS", ())
+    monkeypatch.setattr(web_search, "EMPLOYER_BOARDS", ())
+    monkeypatch.setattr(web_search, "search_indonesia", lambda query, limit: [])
+    evidence = [
+        {"location": "São Paulo, Brazil"},
+        {"location": "Toronto, Canada"},
+        {"location": "Jakarta, Indonesia | Singapore"},
+        {"location": "Singapore"},
+        {"location": "San Francisco, CA"},
+        {"applicant_locations": location},
+        {"location": location, "verification": ""},
+        {"location": f"{location}ville"},
+    ]
+
+    def search(query, *, get_json):
+        assert query == (f"Indonesia {location}" if local else location)
+        return [
+            {
+                "url": f"https://careers.example.com/jobs/{identifier}",
+                "title": f"Engineer in {location}",
+                "source": "careers.example.com",
+                "snippet": location,
+            }
+            for identifier in range(1, len(evidence) + 1)
+        ]
+
+    def enrich(leads):
+        return [
+            lead | {"verification": "Public JobPosting"} | fields
+            for lead, fields in zip(leads, evidence, strict=True)
+        ]
+
+    monkeypatch.setattr(web_search, "search_freeserp", search)
+    monkeypatch.setattr(web_search, "enrich_listings", enrich)
+    results = web_search.search_jobs("", location=location, local=local)
+    assert [int(lead["url"].rsplit("/", 1)[-1]) for lead in results] == expected_ids
+
+
+@pytest.mark.parametrize("location", ["!!!", "x" * 121])
+def test_explicit_location_is_validated_before_searching(location):
+    with pytest.raises(SourceError, match="Enter a location"):
+        web_search.search_jobs("engineer", location=location)
+
+
+def test_location_can_use_verified_page_evidence_when_a_matching_board_has_no_location(monkeypatch):
+    monkeypatch.delenv(web_search._KEY_ENV, raising=False)
+    monkeypatch.setattr(web_search, "_SMART_BOARDS", ())
+    monkeypatch.setattr(web_search, "EMPLOYER_BOARDS", (("Example", "Greenhouse", "example"),))
+    monkeypatch.setattr(web_search, "search_indonesia", lambda query, limit: [])
+    url = "https://job-boards.greenhouse.io/example/jobs/1"
+    monkeypatch.setattr(
+        sources,
+        "_read_json",
+        lambda *_: {
+            "jobs": [{"id": 1, "title": "Backend Engineer", "absolute_url": url}],
+            "meta": {"total": 1},
+        },
+    )
+    monkeypatch.setattr(
+        web_search,
+        "search_freeserp",
+        lambda query, **_: [
+            {"url": url, "source": "job-boards.greenhouse.io", "title": "Indexed Backend Engineer"},
+        ],
+    )
+    monkeypatch.setattr(
+        web_search,
+        "enrich_listings",
+        lambda leads: [
+            lead | {"location": "Seoul, South Korea", "verification": "Public JobPosting"} for lead in leads
+        ],
+    )
+    [lead] = web_search.search_jobs("backend", location="KR")
+    assert (lead["source"], lead["title"], lead["location"]) == (
+        "Greenhouse",
+        "Backend Engineer",
+        "Seoul, South Korea",
+    )

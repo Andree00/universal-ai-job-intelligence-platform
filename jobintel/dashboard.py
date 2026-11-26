@@ -215,13 +215,21 @@ def _web_search(store):
     st.caption("Search job boards, employer careers and web results in one step.")
     with st.form("web_job_search", border=False):
         query = st.text_input(
-            "Job title, keywords or location",
+            "Job title or keywords",
             value=st.session_state.get("web_job_query", ""),
-            placeholder="e.g. data analyst Jakarta",
+            placeholder="e.g. data analyst",
             key="web_job_query_input",
             max_chars=500,
             help="Search terms are sent to FreeSerp (or Brave if configured), Dealls, Loker.id, Himalayas and SmartRecruiters. "
             "The app matches Karirhub, Lever and Greenhouse listings on this computer.",
+        )
+        location = st.text_input(
+            "Search location",
+            value=st.session_state.get("web_job_location", ""),
+            placeholder="e.g. Jakarta",
+            key="web_job_location_input",
+            max_chars=120,
+            help="Filter by city, region or country. Local Indonesia can narrow this filter further.",
         )
         local = st.checkbox(
             "Local Indonesia",
@@ -233,12 +241,16 @@ def _web_search(store):
         submitted = st.form_submit_button("Search job sites", type="primary")
     if submitted:
         query = query.strip()
+        location = location.strip()
         st.session_state.web_job_query = query
+        st.session_state.web_job_location = location
         st.session_state.web_job_local = local
         st.session_state.pop("web_job_results", None)
         st.session_state.pop("web_job_import", None)
         st.session_state.pop("web_job_error", None)
-        if not query:
+        st.session_state.pop("web_job_warnings", None)
+        _reset_web_search_page()
+        if not (query or location):
             st.error("Enter a job title, keyword or location.")
             return
         failures = []
@@ -247,6 +259,7 @@ def _web_search(store):
                 st.session_state.web_job_results = search_jobs(
                     query,
                     local=local,
+                    location=location,
                     on_error=lambda provider, error: failures.append(f"{provider}: {error}"),
                 )
             except SourceError as exc:
@@ -257,7 +270,9 @@ def _web_search(store):
     if error is not None:
         st.error(error)
     elif results == []:
-        if st.session_state.get("web_job_local"):
+        if st.session_state.get("web_job_location"):
+            st.info("No listings matched your search location. Try a nearby city or broader region.")
+        elif st.session_state.get("web_job_local"):
             st.info(
                 "No listings with an Indonesia location were found. Try a shorter job title or another city."
             )
@@ -267,14 +282,39 @@ def _web_search(store):
         _web_search_results(store, results)
     if warnings := st.session_state.get("web_job_warnings"):
         st.warning("Some sources could not be fully searched: " + "; ".join(warnings))
-    previous_query = st.session_state.get("web_job_query")
+    previous_query = " ".join(
+        part
+        for part in (st.session_state.get("web_job_query"), st.session_state.get("web_job_location"))
+        if part
+    )
     if previous_query:
         keywords = urlencode({"keywords": "-".join(previous_query.lower().split())})
         st.link_button("Continue this search on Glints", f"https://glints.com/id/en/explore?{keywords}")
 
 
+def _reset_web_search_page():
+    st.session_state.update(web_job_page=1, web_job_pick=None)
+
+
 def _web_search_results(store, results):
     st.caption("Search results are leads. Open a listing to check its current status and details.")
+    left, right = st.columns(2)
+    size = left.selectbox(
+        "Results per page", (10, 20, 50, 100), key="web_job_page_size", on_change=_reset_web_search_page
+    )
+    page_count = (len(results) + size - 1) // size
+    if st.session_state.get("web_job_page", 1) > page_count:
+        _reset_web_search_page()
+    page = right.selectbox(
+        "Page",
+        range(1, page_count + 1),
+        key="web_job_page",
+        disabled=page_count == 1,
+        on_change=lambda: st.session_state.update(web_job_pick=None),
+    )
+    first = (page - 1) * size
+    visible = results[first : first + size]
+    st.caption(f"Showing {first + 1:,}–{first + len(visible):,} of {len(results):,} results")
     st.dataframe(
         [
             {
@@ -287,7 +327,7 @@ def _web_search_results(store, results):
                 "Page status": row.get("page_status", ""),
                 "Posted": row.get("posted_at", ""),
             }
-            for row in results
+            for row in visible
         ],
         hide_index=True,
         column_config={"Link": st.column_config.LinkColumn("Link", display_text="Open listing")},
@@ -296,9 +336,10 @@ def _web_search_results(store, results):
         st.caption("Open the source first to confirm the employer and other details before saving.")
         picked = st.selectbox(
             "Choose a listing",
-            range(len(results)),
+            range(first, first + len(visible)),
             format_func=lambda index: f"{results[index]['title']} · {results[index]['source']}",
             index=None,
+            key="web_job_pick",
         )
         if picked is not None:
             _manual_job(store, lead=results[picked], result_key="web_job_import")

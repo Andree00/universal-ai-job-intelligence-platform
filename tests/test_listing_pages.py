@@ -42,6 +42,13 @@ def test_enrichment_extracts_structured_fields_and_keeps_expired_results(monkeyp
                                 "addressCountry": {"name": "ID"},
                             }
                         },
+                        {
+                            "address": {
+                                "addressLocality": "Toronto",
+                                "addressRegion": "Ontario",
+                                "addressCountry": "CAN",
+                            }
+                        },
                         {"address": "Jakarta, Indonesia"},
                     ],
                     "jobLocationType": "TELECOMMUTE",
@@ -65,7 +72,7 @@ def test_enrichment_extracts_structured_fields_and_keeps_expired_results(monkeyp
         "employer": "Example Inc",
         "description": "Build forecasts.\nWork in Python.",
         "snippet": "Build forecasts. Work in Python.",
-        "location": "Bandung, West Java, Indonesia | Jakarta, Indonesia",
+        "location": "Bandung, West Java, Indonesia | Toronto, Ontario, Canada | Jakarta, Indonesia",
         "arrangement": "Remote",
         "applicant_locations": "Indonesia | Singapore",
         "employment_type": "Full-time | Contract",

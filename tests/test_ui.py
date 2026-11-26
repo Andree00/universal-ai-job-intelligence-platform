@@ -44,19 +44,20 @@ def test_search_job_sites_on_overview_and_save_reviewed_listing(app, monkeypatch
     calls = []
     links = ["https://www.linkedin.com/jobs/view/12345/", "https://id.jobstreet.com/job/98765"]
 
-    def search(query, *, local, on_error=None):
-        calls.append((query, local))
+    def search(query, *, local, location, on_error=None):
+        calls.append((query, local, location))
         return [
             {"title": "Data Analyst", "source": "LinkedIn Jobs", "url": links[0], "snippet": "Jakarta"},
             {"title": "Data Analyst II", "source": "Jobstreet", "url": links[1], "snippet": "Indonesia"},
         ]
 
     monkeypatch.setattr(dashboard, "search_jobs", search)
-    _widget(app.text_input, "Job title, keywords or location").set_value("  data analyst Jakarta  ")
+    _widget(app.text_input, "Job title or keywords").set_value("  data analyst  ")
+    _widget(app.text_input, "Search location").set_value("  Jakarta  ")
     _widget(app.button, "Search job sites").click().run()
 
     store = Store()
-    assert not app.exception and calls == [("data analyst Jakarta", False)]
+    assert not app.exception and calls == [("data analyst", False, "Jakarta")]
     assert not store.jobs() and not store.preferences()["boards"]
     results = app.dataframe[0].value
     assert results["Source"].tolist() == ["LinkedIn Jobs", "Jobstreet"]
@@ -70,7 +71,7 @@ def test_search_job_sites_on_overview_and_save_reviewed_listing(app, monkeypatch
     assert _widget(app.text_input, "Original listing URL").value == links[1]
     _widget(app.text_input, "Employer").set_value("Example employer")
     _widget(app.button, "Add listing").click().run()
-    assert not app.exception and calls == [("data analyst Jakarta", False)]
+    assert not app.exception and calls == [("data analyst", False, "Jakarta")]
     (saved,) = store.jobs()
     assert saved["title"] == "Data Analyst II"
     assert saved["employer"] == "Example employer"
@@ -78,8 +79,56 @@ def test_search_job_sites_on_overview_and_save_reviewed_listing(app, monkeypatch
     assert saved["verification"] == "Unverified"
 
 
+def test_overview_pages_results_and_saves_the_listing_from_the_current_page(app, monkeypatch):
+    queries = []
+
+    def search(query, *, local, location, on_error=None):
+        queries.append(query)
+        return [
+            {
+                "title": f"{query} {number}",
+                "source": "Glints",
+                "url": f"https://glints.com/job/{number}",
+            }
+            for number in range(1, 26 if query == "Analyst" else 4)
+        ]
+
+    monkeypatch.setattr(dashboard, "search_jobs", search)
+    _widget(app.text_input, "Job title or keywords").set_value("Analyst")
+    _widget(app.button, "Search job sites").click().run()
+    assert not app.exception
+    assert app.selectbox(key="web_job_page_size").options == ["10", "20", "50", "100"]
+    assert app.dataframe[0].value["Listing"].tolist() == [f"Analyst {number}" for number in range(1, 11)]
+
+    app.selectbox(key="web_job_page").set_value(3).run()
+    assert app.dataframe[0].value["Listing"].tolist() == [f"Analyst {number}" for number in range(21, 26)]
+    assert any(caption.value == "Showing 21–25 of 25 results" for caption in app.caption)
+    _widget(app.selectbox, "Choose a listing").select_index(1).run()
+    assert _widget(app.text_input, "Original listing URL").value == "https://glints.com/job/22"
+    _widget(app.text_input, "Employer").set_value("Example employer")
+    _widget(app.button, "Add listing").click().run()
+    assert not app.exception and queries == ["Analyst"]
+    (saved,) = Store().jobs()
+    assert saved["title"] == "Analyst 22"
+    assert saved["url"] == "https://glints.com/job/22"
+
+    app.selectbox(key="web_job_page_size").set_value(20).run()
+    assert app.selectbox(key="web_job_page").value == 1
+    assert app.selectbox(key="web_job_pick").value is None
+    assert len(app.dataframe[0].value) == 20
+    app.selectbox(key="web_job_page").set_value(2).run()
+    assert _widget(app.selectbox, "Choose a listing").value is None
+
+    _widget(app.text_input, "Job title or keywords").set_value("Developer")
+    _widget(app.button, "Search job sites").click().run()
+    assert not app.exception and queries == ["Analyst", "Developer"]
+    assert app.selectbox(key="web_job_page").value == 1
+    assert app.selectbox(key="web_job_page_size").value == 20
+    assert app.dataframe[0].value["Listing"].tolist() == ["Developer 1", "Developer 2", "Developer 3"]
+
+
 def test_search_job_sites_replaces_results_with_empty_or_unavailable_state(app, monkeypatch):
-    def search(query, *, local, on_error=None):
+    def search(query, *, local, location, on_error=None):
         if query == "analyst":
             return [
                 {"title": "Analyst", "source": "Glints", "url": "https://glints.com/job/1", "snippet": ""}
@@ -91,7 +140,7 @@ def test_search_job_sites_replaces_results_with_empty_or_unavailable_state(app, 
     monkeypatch.setattr(dashboard, "search_jobs", search)
 
     def submit(query):
-        _widget(app.text_input, "Job title, keywords or location").set_value(query)
+        _widget(app.text_input, "Job title or keywords").set_value(query)
         _widget(app.button, "Search job sites").click().run()
         assert not app.exception
 
@@ -106,8 +155,8 @@ def test_search_job_sites_replaces_results_with_empty_or_unavailable_state(app, 
 def test_local_indonesia_search_persists_on_overview_and_can_be_cleared(app, monkeypatch):
     calls = []
 
-    def search(query, *, local, on_error=None):
-        calls.append((query, local))
+    def search(query, *, local, location, on_error=None):
+        calls.append((query, local, location))
         if local:
             return []
         return [
@@ -121,22 +170,39 @@ def test_local_indonesia_search_persists_on_overview_and_can_be_cleared(app, mon
         ]
 
     monkeypatch.setattr(dashboard, "search_jobs", search)
-    _widget(app.text_input, "Job title, keywords or location").set_value("analyst")
+    _widget(app.text_input, "Job title or keywords").set_value("analyst")
     _widget(app.checkbox, "Local Indonesia").check()
     _widget(app.button, "Search job sites").click().run()
-    assert not app.exception and calls == [("analyst", True)]
+    assert not app.exception and calls == [("analyst", True, "")]
     assert not app.dataframe and "No listings with an Indonesia location" in app.info[0].value
 
     _navigate(app, "CV Profile")
     _navigate(app, "Overview")
     assert _widget(app.checkbox, "Local Indonesia").value is True
-    assert _widget(app.text_input, "Job title, keywords or location").value == "analyst"
-    assert calls == [("analyst", True)]
+    assert _widget(app.text_input, "Job title or keywords").value == "analyst"
+    assert calls == [("analyst", True, "")]
 
     _widget(app.checkbox, "Local Indonesia").uncheck()
     _widget(app.button, "Search job sites").click().run()
-    assert not app.exception and calls == [("analyst", True), ("analyst", False)]
+    assert not app.exception and calls == [("analyst", True, ""), ("analyst", False, "")]
     assert app.dataframe[0].value["Location"].tolist() == ["Singapore"]
+
+
+def test_overview_allows_location_only_and_keeps_submitted_location(app, monkeypatch):
+    def search(query, *, local, location, on_error=None):
+        assert (query, local, location) == ("", True, "Bandung")
+        return []
+
+    monkeypatch.setattr(dashboard, "search_jobs", search)
+    _widget(app.text_input, "Search location").set_value(" Bandung ")
+    _widget(app.checkbox, "Local Indonesia").check()
+    _widget(app.button, "Search job sites").click().run()
+    assert not app.exception and "No listings matched your search location" in app.info[0].value
+
+    _navigate(app, "CV Profile")
+    _navigate(app, "Overview")
+    assert _widget(app.text_input, "Search location").value == "Bandung"
+    assert _widget(app.checkbox, "Local Indonesia").value is True
 
 
 def test_indonesia_source_setup_preserves_boards_and_runs_discovery(app, monkeypatch):
