@@ -15,11 +15,13 @@ import httpx
 
 from . import sources
 from .freeserp import search_freeserp
-from .indonesia_search import EMPLOYER_BOARDS, search_indonesia
+from .indonesia_search import EMPLOYER_BOARDS
+from .indonesia_search import iter_indonesia as search_indonesia
 from .intelligence import _country
 from .listing_pages import _country as _published_country_name
 from .listing_pages import enrich_listings
-from .marketplace_search import search_karirhub, search_loker
+from .marketplace_search import iter_karirhub as search_karirhub
+from .marketplace_search import iter_loker as search_loker
 from .store import canonical_url
 
 _SMART_BOARDS = ("Grab", "Cermaticom", "CarousellGroup", "BoschGroup", "NielsenIQ", "Devoteam")
@@ -202,14 +204,21 @@ def _location_matches(value, location, *, local):
 
 def _marketplace_postings(query, limit, *, location=""):
     primary_topics = _primary_terms(query)
-    leads = search_indonesia(primary_topics[0] if primary_topics else location or query, limit=limit)
     requested_places = _words(query) & (_PLACE_WORDS - {"indonesia"})
-    if requested_places:
-        leads = [lead for lead in leads if requested_places <= _words(lead.get("location", ""))]
     requested_arrangements = _words(query) & _ARRANGEMENTS
-    if requested_arrangements:
-        leads = [lead for lead in leads if lead.get("arrangement", "").casefold() in requested_arrangements]
-    return leads
+    leads = search_indonesia(
+        primary_topics[0] if primary_topics else location or query,
+        limit=None if requested_places or requested_arrangements else limit,
+    )
+    matches = 0
+    for lead in leads:
+        if requested_places <= _words(lead.get("location", "")) and (
+            not requested_arrangements or lead.get("arrangement", "").casefold() in requested_arrangements
+        ):
+            yield lead
+            matches += 1
+            if limit is not None and matches >= limit:
+                return
 
 
 def _site_postings(search, query, limit, *, domestic=False, location_search=False, location=""):
@@ -221,13 +230,15 @@ def _site_postings(search, query, limit, *, domestic=False, location_search=Fals
     keywords = _primary_terms(query)
     browse_cities = (requested_places | (_words(location) & _PLACE_WORDS)) - {"indonesia"}
     options = {"location": next(iter(browse_cities))} if location_search and len(browse_cities) == 1 else {}
-    leads = search(" ".join(keywords), limit=None, **options)
-    return [
-        lead
-        for lead in leads
-        if requested_places <= _indonesian_place_terms(lead.get("location", ""))
-        and (not requested_arrangements or lead.get("arrangement", "").casefold() in requested_arrangements)
-    ][:limit]
+    matches = 0
+    for lead in search(" ".join(keywords), limit=None, **options):
+        if requested_places <= _indonesian_place_terms(lead.get("location", "")) and (
+            not requested_arrangements or lead.get("arrangement", "").casefold() in requested_arrangements
+        ):
+            yield lead
+            matches += 1
+            if limit is not None and matches >= limit:
+                return
 
 
 def _smart_rows(board, params):
@@ -418,6 +429,9 @@ def _ajaib_postings(query, limit):
 def _himalayas_postings(query, limit, *, location=""):
     from jobintel import himalayas
 
+    # The API publishes country restrictions only. They cannot verify a specific city.
+    if _words(location) & (_PLACE_WORDS - {"indonesia"}):
+        return
     terms = _primary_terms(query)
     query_terms = _words(query)
     if "hybrid" in query_terms and "remote" not in query_terms:
@@ -526,9 +540,8 @@ def _looks_like_listing(url):
     return host.startswith(("careers.", "jobs."))
 
 
-def _listing_candidates(leads, query, *, local, location=""):
-    keywords = set(_primary_terms(query))
-    unique = {}
+def _unique_listing_candidates(leads, keywords):
+    seen = set()
     for lead in leads:
         if url := sources._https_link(lead.get("url")):
             parts = urlsplit(url).path.casefold().strip("/").split("/")
@@ -536,12 +549,19 @@ def _listing_candidates(leads, query, *, local, location=""):
             if _looks_like_listing(url) or (
                 detail_page and (_CAREERS_PATHS.intersection(parts[:-1]) or keywords & _words(lead["title"]))
             ):
-                unique.setdefault(_listing_identity(url), lead)
+                identity = _listing_identity(url)
+                if identity not in seen:
+                    seen.add(identity)
+                    yield lead
+
+
+def _listing_candidates(leads, query, *, local, location=""):
+    keywords = set(_primary_terms(query))
     terms = _words(query)
     requested_places = terms & _PLACE_WORDS
     requested_arrangements = terms & _ARRANGEMENTS
     results = []
-    for lead in enrich_listings(list(unique.values())):
+    for lead in enrich_listings(_unique_listing_candidates(leads, keywords)):
         verified = lead.get("verification") == "Public JobPosting"
         if (local or location) and not verified:
             continue
@@ -588,13 +608,22 @@ def _run_provider(search, *args, **kwargs):
 
 def _run_web_provider(query, key, *, local, location=""):
     web_query = " ".join(filter(None, (query, location)))
-    if key:
-        if len(web_query.split()) < 75:
-            web_query += " jobs"
-        leads, error = _run_provider(_web_postings, web_query, key)
-    else:
-        leads, error = _run_provider(search_freeserp, web_query, get_json=_get_json)
-    return _listing_candidates(leads, query, local=local, location=location), error
+    if key and len(web_query.split()) < 75:
+        web_query += " jobs"
+    error = None
+
+    def indexed_leads():
+        nonlocal error
+        try:
+            if key:
+                yield from _web_postings(web_query, key)
+            else:
+                yield from search_freeserp(web_query, get_json=_get_json)
+        except sources.SourceError as failure:
+            error = failure
+
+    results = _listing_candidates(indexed_leads(), query, local=local, location=location)
+    return results, error
 
 
 def search_jobs(

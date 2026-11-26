@@ -1,8 +1,11 @@
+from threading import Event
+
 import pytest
 
-from jobintel import sources, web_search
+from jobintel import listing_pages, sources, web_search
 from jobintel.indonesia_search import EMPLOYER_BOARDS
 from jobintel.sources import SourceError
+from jobintel.web_search import _himalayas_postings
 
 
 @pytest.fixture(autouse=True)
@@ -39,8 +42,11 @@ def test_search_combines_marketplace_and_employer_results(monkeypatch):
 
     def marketplace_search(query, *, limit):
         assert query == "backend"
-        assert limit == 10
-        return [marketplace, {**marketplace, "location": "Surabaya"}]
+        offsite = [
+            {**marketplace, "location": "Surabaya", "url": f"https://dealls.com/loker/{i}~other"}
+            for i in range(10)
+        ]
+        return (offsite + [marketplace])[:limit]
 
     def get_json(url, *, params, provider, **kwargs):
         assert "/ExampleCompany/postings" in url
@@ -278,11 +284,14 @@ def test_search_returns_later_web_pages_and_reports_incomplete_results(monkeypat
     offsets = []
     inspected = []
     failures = []
+    verification_started = Event()
 
     def get_json(url, *, params, provider, **kwargs):
         assert provider == "Brave Search"
         assert params["count"] == 20
         offsets.append(params["offset"])
+        if params["offset"] == 1:
+            assert verification_started.wait(timeout=2)
         if params["offset"] == 2:
             raise SourceError("rate_limited", "Rate limited.")
         ids = range(20) if params["offset"] == 0 else range(19, 27)
@@ -296,12 +305,14 @@ def test_search_returns_later_web_pages_and_reports_incomplete_results(monkeypat
             },
         }
 
-    def enrich(leads):
-        inspected.extend(leads)
-        return [{**lead, "employer": "Page Employer"} for lead in leads]
+    def enrich(lead, robots):
+        inspected.append(lead)
+        verification_started.set()
+        return {**lead, "employer": "Page Employer"}
 
     monkeypatch.setattr(web_search, "_get_json", get_json)
-    monkeypatch.setattr(web_search, "enrich_listings", enrich)
+    monkeypatch.setattr(web_search, "enrich_listings", listing_pages.enrich_listings)
+    monkeypatch.setattr(listing_pages, "_enrich", enrich)
     results = web_search.search_jobs(
         "engineer", on_error=lambda provider, error: failures.append((provider, error.kind))
     )
@@ -329,7 +340,7 @@ def test_keyless_search_uses_verified_listing_evidence_for_local_matches(monkeyp
         return [verified, unverified, overseas]
 
     def enrich(leads):
-        assert leads == [verified, unverified, overseas]
+        assert list(leads) == [verified, unverified, overseas]
         return [
             {**verified, "title": "Page title", "location": "Jakarta", "verification": "Public JobPosting"},
             {**unverified, "location": "Jakarta"},
@@ -439,6 +450,14 @@ def test_explicit_location_uses_verified_workplace_evidence(monkeypatch, local, 
 def test_explicit_location_is_validated_before_searching(location):
     with pytest.raises(SourceError, match="Enter a location"):
         web_search.search_jobs("engineer", location=location)
+
+
+def test_himalayas_city_search_cannot_use_country_only_evidence(monkeypatch):
+    def unexpected_request(*args, **kwargs):
+        pytest.fail("Himalayas cannot verify a posting's city")
+
+    monkeypatch.setattr(web_search, "_get_json", unexpected_request)
+    assert list(_himalayas_postings("engineer", None, location="Jakarta, Indonesia")) == []
 
 
 def test_location_can_use_verified_page_evidence_when_a_matching_board_has_no_location(monkeypatch):

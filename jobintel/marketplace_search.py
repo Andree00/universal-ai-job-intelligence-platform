@@ -1,9 +1,10 @@
 """Read-only vacancy links from the public Loker.id and Karirhub pages."""
 
 import re
+from collections.abc import Iterator
 from html.parser import HTMLParser
 from time import monotonic
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 from jobintel.sources import SourceError, _https_link, _read_html
 
@@ -16,6 +17,7 @@ _KARIRHUB_LISTING = re.compile(
 )
 _WORD = re.compile(r"[^\W_]+(?:[+#]+)?")
 _TIMEOUT = 8
+_MAX_PAGES = 10
 _PARTNERS = {"Glints TapLoker", "HiredToday", "Kalibrr Indonesia", "Redy", "Toploker"}
 _ARRANGEMENTS = {"remote": "Remote", "hybrid": "Hybrid", "onsite": "Onsite", "on-site": "Onsite"}
 
@@ -70,11 +72,14 @@ class _LokerCards(_Cards):
     def __init__(self):
         super().__init__()
         self.no_results = False
+        self.next_page = ""
         self.anchor = ""
 
     def handle_starttag(self, tag, attrs):
         attributes = dict(attrs)
         classes = (attributes.get("class") or "").split()
+        if tag == "a" and "next" in (attributes.get("rel") or "").split():
+            self.next_page = attributes.get("href") or ""
         if tag == "article" and re.fullmatch(r"[0-9]+", attributes.get("data-id") or ""):
             self.card = {"source": "Loker.id"}
             self.anchor = ""
@@ -112,10 +117,20 @@ class _KarirhubCards(_Cards):
     def __init__(self):
         super().__init__()
         self.card_depth = 0
+        self.in_pagination = False
+        self.has_next = None
 
     def handle_starttag(self, tag, attrs):
         attributes = dict(attrs)
         classes = (attributes.get("class") or "").split()
+        if tag == "nav" and attributes.get("aria-label") == "pagination":
+            self.in_pagination = True
+        if self.in_pagination and attributes.get("aria-label") == "Go to next page":
+            self.has_next = not (
+                "disabled" in attributes
+                or attributes.get("aria-disabled") == "true"
+                or "cursor-not-allowed" in classes
+            )
         if tag == "div" and "text-card-foreground" in classes and self.card is None:
             self.card = {"source": "Karirhub"}
         if self.card is None:
@@ -133,6 +148,8 @@ class _KarirhubCards(_Cards):
             self.capture(tag, "partner")
 
     def handle_endtag(self, tag):
+        if tag == "nav":
+            self.in_pagination = False
         if self.card is None:
             return
         self.end_field(tag)
@@ -147,53 +164,108 @@ class _KarirhubCards(_Cards):
 
 
 def search_loker(query: str, *, location: str = "", limit: int | None = 10) -> list[dict[str, str]]:
-    """Read individual vacancy links from the first public Loker.id search page."""
+    """Read individual vacancy links from public Loker.id search pages."""
+    return list(iter_loker(query, location=location, limit=limit))
+
+
+def iter_loker(query: str, *, location: str = "", limit: int | None = 10) -> Iterator[dict[str, str]]:
+    """Yield individual vacancy links from Loker.id's advertised search pages."""
     if limit is not None and limit <= 0:
-        return []
+        return
     query = query.strip()
     slug = "-".join(location.casefold().split())
     if slug == "bandung":
         slug = "bandung-kota"
     if not re.fullmatch(r"[a-z0-9-]+", slug):
         slug = ""
-    url = f"{_LOKER}/cari-lowongan-kerja"
+    path = "/cari-lowongan-kerja"
+    params = {}
     if query:
-        params = {"q": query}
+        params["q"] = query
         if slug:
             params["lokasi"] = slug
-        url += "?" + urlencode(params)
     elif slug:
-        url = f"{_LOKER}/lokasi-pekerjaan/{slug}"
-    cards = _LokerCards()
-    cards.feed(_read_html(url, monotonic() + _TIMEOUT))
-    cards.close()
-    if not cards.leads and not cards.no_results:
-        raise SourceError("invalid_response", "Loker.id did not return a recognizable search results page.")
-    return list(cards.leads.values())[:limit]
+        path = f"/lokasi-pekerjaan/{slug}"
+    query_suffix = f"?{urlencode(params)}" if params else ""
+    url = _LOKER + path + query_suffix
+    deadline = monotonic() + _TIMEOUT
+    seen = set()
+    for page in range(1, _MAX_PAGES + 1):
+        cards = _LokerCards()
+        cards.feed(_read_html(url, deadline))
+        cards.close()
+        if not cards.leads and not cards.no_results:
+            raise SourceError(
+                "invalid_response", "Loker.id did not return a recognizable search results page."
+            )
+        if cards.leads and seen.issuperset(cards.leads):
+            raise SourceError("invalid_response", "Loker.id repeated a results page.")
+        for key, lead in cards.leads.items():
+            if key in seen:
+                continue
+            seen.add(key)
+            yield lead
+            if limit is not None and len(seen) >= limit:
+                return
+        if not cards.next_page:
+            return
+        next_path = f"{path}/page/{page + 1}"
+        expected = _LOKER + next_path + query_suffix
+        try:
+            target = urlsplit(urljoin(url, cards.next_page))
+            valid = (
+                target.scheme == "https"
+                and target.netloc == urlsplit(_LOKER).netloc
+                and target.path == next_path
+                and sorted(parse_qsl(target.query, keep_blank_values=True)) == sorted(params.items())
+            )
+        except ValueError:
+            valid = False
+        if not valid:
+            raise SourceError("invalid_response", "Loker.id returned an unexpected next-page link.")
+        url = expected
+    raise SourceError("request_budget", f"Loker.id has more results after {_MAX_PAGES} pages.")
 
 
 def search_karirhub(query: str, *, limit: int | None = 10) -> list[dict[str, str]]:
-    """Match keywords against two pages of recent public Karirhub vacancies."""
-    terms = set(_WORD.findall(query.casefold()))
+    """Match keywords against recent public Karirhub vacancies."""
+    leads = []
+    try:
+        leads.extend(iter_karirhub(query, limit=limit))
+    except SourceError:
+        if not leads:
+            raise
+    return leads
+
+
+def iter_karirhub(query: str, *, limit: int | None = 10) -> Iterator[dict[str, str]]:
+    """Match keywords locally while paging through the public recent vacancies."""
     if limit is not None and limit <= 0:
-        return []
+        return
+    terms = set(_WORD.findall(query.casefold()))
     deadline = monotonic() + _TIMEOUT
-    leads = {}
-    for suffix in ("", "?page=2"):
+    seen = set()
+    matches = 0
+    for page in range(1, _MAX_PAGES + 1):
+        suffix = f"?page={page}" if page > 1 else ""
         cards = _KarirhubCards()
-        try:
-            cards.feed(_read_html(f"{_KARIRHUB}{_KARIRHUB_PATH}{suffix}", deadline))
-            cards.close()
-            if not cards.leads:
-                raise SourceError("invalid_response", "Karirhub did not return recognizable vacancy links.")
-        except SourceError:
-            if not leads:
-                raise
-            break
+        cards.feed(_read_html(f"{_KARIRHUB}{_KARIRHUB_PATH}{suffix}", deadline))
+        cards.close()
+        if not cards.leads:
+            raise SourceError("invalid_response", "Karirhub did not return recognizable vacancy links.")
+        if seen.issuperset(cards.leads):
+            raise SourceError("invalid_response", "Karirhub repeated a results page.")
         for url, lead in cards.leads.items():
+            if url in seen:
+                continue
+            seen.add(url)
             searchable = f"{lead['title']} {lead.get('employer', '')}".casefold()
             if terms <= set(_WORD.findall(searchable)):
-                leads.setdefault(url, lead)
-        if limit is not None and len(leads) >= limit:
-            break
-    return list(leads.values())[:limit]
+                yield lead
+                matches += 1
+                if limit is not None and matches >= limit:
+                    return
+        # Older pages omit the navigation markup. Preserve their two-page search.
+        if cards.has_next is False or (cards.has_next is None and page >= 2):
+            return
+    raise SourceError("request_budget", f"Karirhub has more recent vacancies after {_MAX_PAGES} pages.")

@@ -1,3 +1,4 @@
+import json
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -76,3 +77,46 @@ def test_search_dealls_propagates_provider_restrictions(monkeypatch):
     with pytest.raises(SourceError) as excinfo:
         indonesia_search.search_indonesia("test")
     assert excinfo.value.kind == "restricted"
+
+
+def _dealls_page(page, total_pages, slugs):
+    metadata = {
+        "queryKey": ["/v1/explore-job/job", {"search": "analyst"}],
+        "state": {"data": {"pages": [{"page": page, "totalPages": total_pages}]}},
+    }
+    payload = {"props": {"pageProps": {"dehydratedState": {"queries": [metadata]}}}}
+    cards = "".join(f'<a data-index="0" href="/loker/{slug}~example"><h2>Analyst</h2></a>' for slug in slugs)
+    return f'{cards}<script id="__NEXT_DATA__" type="application/json">{json.dumps(payload)}</script>'
+
+
+def test_search_dealls_follows_verified_page_metadata_and_deduplicates(monkeypatch):
+    requests = []
+
+    def read(url, deadline):
+        params = parse_qs(urlsplit(url).query)
+        requests.append((params, deadline))
+        if len(requests) == 1:
+            return _dealls_page(1, 2, ("one",))
+        return _dealls_page(2, 2, ("one", "two"))
+
+    monkeypatch.setattr(indonesia_search, "_read_html", read)
+    leads = indonesia_search.search_indonesia("analyst", limit=None)
+    assert [lead["url"] for lead in leads] == [
+        "https://dealls.com/loker/one~example",
+        "https://dealls.com/loker/two~example",
+    ]
+    assert [params for params, _ in requests] == [
+        {"search": ["analyst"]},
+        {"search": ["analyst"], "page": ["2"]},
+    ]
+    assert requests[0][1] == requests[1][1]
+
+
+def test_dealls_truncation_is_reported_after_yielding_results(monkeypatch):
+    monkeypatch.setattr(indonesia_search, "_MAX_PAGES", 1)
+    monkeypatch.setattr(indonesia_search, "_read_html", lambda *_: _dealls_page(1, 2, ("one",)))
+    leads = indonesia_search.iter_indonesia("analyst", limit=None)
+    assert next(leads)["title"] == "Analyst"
+    with pytest.raises(SourceError, match="has more results") as excinfo:
+        next(leads)
+    assert excinfo.value.kind == "request_budget"

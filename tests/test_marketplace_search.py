@@ -87,3 +87,52 @@ def test_karirhub_matches_recent_cards_and_preserves_partner_attribution(monkeyp
     ]
     assert [params for params, _ in requests] == ["", "page=2"]
     assert requests[0][1] == requests[1][1]
+
+
+@pytest.mark.parametrize("different_query", [False, True])
+def test_loker_next_page_preserves_the_search(monkeypatch, different_query):
+    requests = []
+    path = "/cari-lowongan-kerja/page/2"
+
+    def read(url, deadline):
+        requests.append((url, deadline))
+        identifier = len(requests)
+        html = (
+            f'<article data-id="{identifier}"><a href="/teknologi/data/analyst-{identifier}.html">'
+            "<h3>Data Analyst</h3></a></article>"
+        )
+        if identifier == 1:
+            term = "sales" if different_query else "analyst"
+            html += f'<a rel="next" href="{path}?q={term}">Next</a>'
+        return html
+
+    monkeypatch.setattr(marketplace_search, "_read_html", read)
+    leads = marketplace_search.iter_loker("analyst", limit=None)
+    assert next(leads)["url"].endswith("analyst-1.html")
+    if different_query:
+        with pytest.raises(SourceError, match="unexpected next-page link"):
+            next(leads)
+        assert len(requests) == 1
+    else:
+        assert [lead["url"] for lead in leads] == ["https://www.loker.id/teknologi/data/analyst-2.html"]
+        assert requests[1] == (f"https://www.loker.id{path}?q=analyst", requests[0][1])
+
+
+def test_karirhub_follows_navigation_beyond_two_pages(monkeypatch):
+    pages = []
+
+    def read(url, deadline):
+        page = int(parse_qs(urlsplit(url).query).get("page", ["1"])[0])
+        pages.append(page)
+        disabled = 'aria-disabled="true"' if page == 3 else ""
+        title = "Backend Engineer" if page == 3 else "Sales"
+        return f"""
+            <div class="text-card-foreground"><h4>
+            <a href="/lowongan-dalam-negeri/lowongan/00000000-0000-0000-0000-{page:012d}">{title}</a>
+            </h4></div>
+            <nav aria-label="pagination"><a aria-label="Go to next page" {disabled}>Next</a></nav>
+        """
+
+    monkeypatch.setattr(marketplace_search, "_read_html", read)
+    assert [row["title"] for row in marketplace_search.iter_karirhub("backend")] == ["Backend Engineer"]
+    assert pages == [1, 2, 3]

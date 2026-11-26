@@ -4,8 +4,10 @@ import ipaddress
 import json
 import re
 import socket
+from collections.abc import Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
+from functools import cache
 from html.parser import HTMLParser
 from threading import Lock
 from time import monotonic
@@ -65,6 +67,11 @@ def _public_address(host):
     return min(addresses, key=lambda ip: ip.version).compressed
 
 
+@cache
+def _tls_context():
+    return httpx.create_ssl_context(trust_env=False)
+
+
 def _request_page(url, deadline, *, robots=False):
     host = url.raw_host.decode("ascii")
     address = _public_address(host)
@@ -76,7 +83,7 @@ def _request_page(url, deadline, *, robots=False):
     limit = _ROBOTS_LIMIT if robots else _HTML_LIMIT
     types = {"text/plain"} if robots else {"text/html", "application/xhtml+xml"}
     with (
-        httpx.Client(trust_env=False) as client,
+        httpx.Client(trust_env=False, verify=_tls_context()) as client,
         client.stream(
             "GET",
             url.copy_with(host=address),
@@ -381,10 +388,9 @@ def _enrich(lead, robots):
         return lead | {"page_status": "Source unavailable"}
 
 
-def enrich_listings(leads: list[dict[str, str]]) -> list[dict[str, str]]:
+def enrich_listings(leads: Iterable[dict[str, str]]) -> list[dict[str, str]]:
     """Attach evidence-backed listing fields and keep each lead in search order."""
-    if not leads:
-        return []
     robots = _Robots()
     with ThreadPoolExecutor(max_workers=_WORKERS) as workers:
+        # Start verification as index pages arrive. map returns results in index order.
         return list(workers.map(lambda lead: _enrich(lead, robots), leads))
