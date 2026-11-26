@@ -62,10 +62,12 @@ def test_search_job_sites_on_overview_and_save_reviewed_listing(app, monkeypatch
     results = app.dataframe[0].value
     assert results["Source"].tolist() == ["LinkedIn Jobs", "Jobstreet"]
     assert results["Link"].tolist() == links
-    assert (
-        app.get("link_button")[0].proto.url
-        == "https://glints.com/id/en/explore?keywords=data-analyst-jakarta"
-    )
+    assert {button.proto.label: button.proto.url for button in app.get("link_button")} == {
+        "LinkedIn Jobs": "https://www.linkedin.com/jobs/search/?keywords=data+analyst&location=Jakarta",
+        "Jobstreet": "https://id.jobstreet.com/data-analyst-jobs/in-Jakarta",
+        "Glints": "https://glints.com/id/en/explore?keywords=data-analyst",
+        "Kalibrr": "https://www.kalibrr.id/home/te/data%20analyst/l/Jakarta",
+    }
 
     _widget(app.selectbox, "Choose a listing").select_index(1).run()
     assert _widget(app.text_input, "Original listing URL").value == links[1]
@@ -77,6 +79,18 @@ def test_search_job_sites_on_overview_and_save_reviewed_listing(app, monkeypatch
     assert saved["employer"] == "Example employer"
     assert saved["url"] == links[1]
     assert saved["verification"] == "Unverified"
+
+
+def test_browse_job_boards_without_running_aggregate(app, monkeypatch):
+    monkeypatch.setattr(dashboard, "search_jobs", lambda *_a, **_kw: pytest.fail("Unexpected search"))
+    _widget(app.text_input, "Job title or keywords").set_value("C++ / R&D")
+    _widget(app.checkbox, "Local Indonesia").set_value(True)
+    _widget(app.button, "Browse directly on job boards").click().run()
+    assert not app.exception
+    links = {button.proto.label: button.proto.url for button in app.get("link_button")}
+    assert links["Kalibrr"].endswith("/te/C%2B%2B%20%2F%20R%26D/l/Indonesia")
+    assert links["LinkedIn Jobs"].endswith("keywords=C%2B%2B+%2F+R%26D&location=Indonesia")
+    assert "On Glints, select Indonesia" in " ".join(item.value for item in app.caption)
 
 
 def test_overview_pages_results_and_saves_the_listing_from_the_current_page(app, monkeypatch):

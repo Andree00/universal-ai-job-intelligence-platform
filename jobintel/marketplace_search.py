@@ -3,6 +3,7 @@
 import re
 from collections.abc import Iterator
 from html.parser import HTMLParser
+from itertools import count
 from time import monotonic
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
@@ -17,7 +18,6 @@ _KARIRHUB_LISTING = re.compile(
 )
 _WORD = re.compile(r"[^\W_]+(?:[+#]+)?")
 _TIMEOUT = 8
-_MAX_PAGES = 10
 _PARTNERS = {"Glints TapLoker", "HiredToday", "Kalibrr Indonesia", "Redy", "Toploker"}
 _ARRANGEMENTS = {"remote": "Remote", "hybrid": "Hybrid", "onsite": "Onsite", "on-site": "Onsite"}
 
@@ -190,7 +190,7 @@ def iter_loker(query: str, *, location: str = "", limit: int | None = 10) -> Ite
     url = _LOKER + path + query_suffix
     deadline = monotonic() + _TIMEOUT
     seen = set()
-    for page in range(1, _MAX_PAGES + 1):
+    for page in count(1):
         cards = _LokerCards()
         cards.feed(_read_html(url, deadline))
         cards.close()
@@ -224,7 +224,6 @@ def iter_loker(query: str, *, location: str = "", limit: int | None = 10) -> Ite
         if not valid:
             raise SourceError("invalid_response", "Loker.id returned an unexpected next-page link.")
         url = expected
-    raise SourceError("request_budget", f"Loker.id has more results after {_MAX_PAGES} pages.")
 
 
 def search_karirhub(query: str, *, limit: int | None = 10) -> list[dict[str, str]]:
@@ -246,7 +245,7 @@ def iter_karirhub(query: str, *, limit: int | None = 10) -> Iterator[dict[str, s
     deadline = monotonic() + _TIMEOUT
     seen = set()
     matches = 0
-    for page in range(1, _MAX_PAGES + 1):
+    for page in count(1):
         suffix = f"?page={page}" if page > 1 else ""
         cards = _KarirhubCards()
         cards.feed(_read_html(f"{_KARIRHUB}{_KARIRHUB_PATH}{suffix}", deadline))
@@ -268,4 +267,3 @@ def iter_karirhub(query: str, *, limit: int | None = 10) -> Iterator[dict[str, s
         # Older pages omit the navigation markup. Preserve their two-page search.
         if cards.has_next is False or (cards.has_next is None and page >= 2):
             return
-    raise SourceError("request_budget", f"Karirhub has more recent vacancies after {_MAX_PAGES} pages.")

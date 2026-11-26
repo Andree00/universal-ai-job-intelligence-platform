@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from datetime import date
 from html import escape
 from pathlib import PureWindowsPath
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import streamlit as st
@@ -210,6 +210,35 @@ def _go(page, label, key):
     st.button(label, key=key, on_click=lambda: st.session_state.update(workspace_page=page))
 
 
+def _browse_job_boards(query, location, local):
+    place = location or ("Indonesia" if local else "")
+    keyword_slug = quote("-".join(query.split()), safe="")
+    place_slug = quote("-".join(place.split()), safe="")
+    linkedin = urlencode({key: value for key, value in (("keywords", query), ("location", place)) if value})
+    jobstreet = f"https://id.jobstreet.com/{keyword_slug + '-' if query else ''}jobs"
+    if place:
+        jobstreet += f"/in-{place_slug}"
+    glints = _INDONESIA_SEARCH_LINKS["Glints"]
+    if query:
+        glints = "https://glints.com/id/en/explore?" + urlencode({"keywords": "-".join(query.split())})
+    kalibrr_filters = []
+    if query:
+        kalibrr_filters.extend(("te", quote(query, safe="")))
+    if place:
+        kalibrr_filters.extend(("l", quote(place, safe="")))
+    links = {
+        "LinkedIn Jobs": "https://www.linkedin.com/jobs/search/" + (f"?{linkedin}" if linkedin else ""),
+        "Jobstreet": jobstreet,
+        "Glints": glints,
+        "Kalibrr": "https://www.kalibrr.id/home/" + "/".join(kalibrr_filters or ["all-jobs"]),
+    }
+    st.markdown("**Browse job boards**")
+    for column, (name, url) in zip(st.columns(len(links)), links.items()):
+        column.link_button(name, url, width="stretch")
+    if place:
+        st.caption(f"On Glints, select {place} in the location filter.")
+
+
 def _web_search(store):
     st.subheader("Search across job sites")
     st.caption("Search job boards, employer careers and web results in one step.")
@@ -238,8 +267,10 @@ def _web_search(store):
             help="Show jobs with evidence of a work location in Indonesia. Listings with an unknown location "
             "are excluded.",
         )
-        submitted = st.form_submit_button("Search job sites", type="primary")
-    if submitted:
+        search, browse = st.columns(2)
+        submitted = search.form_submit_button("Search job sites", type="primary")
+        browse_only = browse.form_submit_button("Browse directly on job boards")
+    if submitted or browse_only:
         query = query.strip()
         location = location.strip()
         st.session_state.web_job_query = query
@@ -250,6 +281,8 @@ def _web_search(store):
         st.session_state.pop("web_job_error", None)
         st.session_state.pop("web_job_warnings", None)
         _reset_web_search_page()
+    _browse_job_boards(query.strip(), location.strip(), local)
+    if submitted:
         if not (query or location):
             st.error("Enter a job title, keyword or location.")
             return
@@ -282,14 +315,6 @@ def _web_search(store):
         _web_search_results(store, results)
     if warnings := st.session_state.get("web_job_warnings"):
         st.warning("Some sources could not be fully searched: " + "; ".join(warnings))
-    previous_query = " ".join(
-        part
-        for part in (st.session_state.get("web_job_query"), st.session_state.get("web_job_location"))
-        if part
-    )
-    if previous_query:
-        keywords = urlencode({"keywords": "-".join(previous_query.lower().split())})
-        st.link_button("Continue this search on Glints", f"https://glints.com/id/en/explore?{keywords}")
 
 
 def _reset_web_search_page():

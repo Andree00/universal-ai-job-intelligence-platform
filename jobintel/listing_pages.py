@@ -251,12 +251,8 @@ def _list(value):
     return value if isinstance(value, list) else [value]
 
 
-def _job_posting(html, source_url):
-    parser = _StructuredData()
-    parser.feed(html)
-    parser.close()
-    candidates = []
-    for block in parser.blocks:
+def _posting_candidates(blocks):
+    for block in blocks:
         try:
             values = [json.loads(block)]
         except (ValueError, RecursionError):
@@ -271,8 +267,15 @@ def _job_posting(html, source_url):
                     kind in ("JobPosting", "http://schema.org/JobPosting", "https://schema.org/JobPosting")
                     for kind in types
                 ) and sources._text(item.get("title")):
-                    candidates.append(item)
-                values.extend(item[key] for key in ("@graph", "mainEntity") if key in item)
+                    yield item
+                values.extend(item[key] for key in ("@graph", "mainEntity", "itemListElement", "item") if key in item)
+
+
+def _job_posting(html, source_url):
+    parser = _StructuredData()
+    parser.feed(html)
+    parser.close()
+    candidates = list(_posting_candidates(parser.blocks))
     matching, unidentified = [], []
     for item in candidates:
         reference = sources._text(item.get("url") or item.get("mainEntityOfPage") or item.get("@id"))

@@ -112,11 +112,10 @@ def test_search_dealls_follows_verified_page_metadata_and_deduplicates(monkeypat
     assert requests[0][1] == requests[1][1]
 
 
-def test_dealls_truncation_is_reported_after_yielding_results(monkeypatch):
-    monkeypatch.setattr(indonesia_search, "_MAX_PAGES", 1)
-    monkeypatch.setattr(indonesia_search, "_read_html", lambda *_: _dealls_page(1, 2, ("one",)))
-    leads = indonesia_search.iter_indonesia("analyst", limit=None)
-    assert next(leads)["title"] == "Analyst"
-    with pytest.raises(SourceError, match="has more results") as excinfo:
-        next(leads)
-    assert excinfo.value.kind == "request_budget"
+def test_dealls_search_continues_past_ten_pages(monkeypatch):
+    def read(url, deadline):
+        page = int(parse_qs(urlsplit(url).query).get("page", ["1"])[0])
+        return _dealls_page(page, 12, (str(page),))
+
+    monkeypatch.setattr(indonesia_search, "_read_html", read)
+    assert len(indonesia_search.search_indonesia("analyst", limit=None)) == 12

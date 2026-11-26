@@ -4,6 +4,7 @@ import json
 import re
 from collections.abc import Iterator
 from html.parser import HTMLParser
+from itertools import count
 from math import isfinite
 from time import monotonic
 from urllib.parse import urlencode, urljoin, urlsplit
@@ -20,7 +21,6 @@ EMPLOYER_BOARDS = (
 _DEALLS = "https://dealls.com"
 _LISTING_PATH = re.compile(r"/(?:en/)?loker/[a-zA-Z0-9_.%-]+~[a-zA-Z0-9_.%-]+")
 _WORKPLACE = re.compile(r"(On-site|Hybrid|Remote)(?:\s*[•·]\s*(.+))?", re.IGNORECASE)
-_MAX_PAGES = 10
 _PAGE_SIZE = 18
 
 
@@ -121,7 +121,7 @@ def iter_indonesia(query: str, *, timeout: float = 15, limit: int | None = 10) -
     deadline = monotonic() + timeout
     params = {"search": query}
     seen = set()
-    for page in range(1, _MAX_PAGES + 1):
+    for page in count(1):
         if page > 1:
             params["page"] = page
         results = _DeallsResults()
@@ -142,4 +142,3 @@ def iter_indonesia(query: str, *, timeout: float = 15, limit: int | None = 10) -
                 return
         if not results.has_next(query, page):
             return
-    raise SourceError("request_budget", f"Dealls has more results after {_MAX_PAGES} pages.")
