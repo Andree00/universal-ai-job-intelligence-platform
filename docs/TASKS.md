@@ -2,12 +2,12 @@
 
 ## Completed release scope
 
-- [x] Local single-user Streamlit workspace for CV profiles, reviewed search preferences, employer-board discovery, explained matching, eligibility review, salary comparison, application tracking, research history and alerts.
-- [x] Greenhouse, Lever, Lever (EU) and Ashby source adapters; CSV/manual import; SQLite history, backup, private export and workspace erasure.
+- [x] Local single-user Streamlit workspace for CV profiles, reviewed search preferences, automatic public-feed and employer-board discovery, explained matching, eligibility review, salary comparison, application tracking, research history and alerts.
+- [x] Automatic discovery through Arbeitnow, Jobicy, Himalayas and Get on Board; optional Greenhouse, Lever, Lever (EU) and Ashby employer boards; CSV/manual import; SQLite history, backup, private export and workspace erasure.
 - [x] CLI search, scheduled tick/worker, backup and export. Schedule settings, local alert categories, optional AI and optional SMTP email digests.
 - [x] Installation, Windows scheduling, privacy, limits and model/provider documentation.
 
-## Verified at release checkpoint
+## Verified at initial release checkpoint
 
 Coordinator-reported validation on 2026-11-25:
 
@@ -19,10 +19,10 @@ Coordinator-reported validation on 2026-11-25:
 
 Live counts are snapshots, not guarantees of current provider availability or completeness. Fixture-backed tests and live source observations are separate evidence.
 
-## Limits and next work
+## Current limits and next work
 
 - CV extraction supports text-based TXT, PDF and DOCX. Scanned documents and ambiguous credential claims need manual review.
-- Discovery is limited to configured public ATS boards plus manual/CSV listings; it does not search the whole web or submit applications. Source feeds can omit eligibility, work authorization, credentials and salary evidence.
+- Automatic discovery checks the bounded public feeds from Arbeitnow, Jobicy, Himalayas and Get on Board. Users can add Greenhouse, Lever, Lever (EU) or Ashby employer boards and import listings manually or by CSV. This is not general web search and does not submit applications. Source feeds can omit eligibility, work authorization, credentials and salary evidence.
 - The private local release has no authentication, multi-user isolation or shared-host retention policy. Backups and exports can contain sensitive data; the user owns their storage and deletion.
 - Optionally verify live AI or SMTP if the user supplies test provider credentials and exercises the explicit consent/opt-in path. Never commit secrets.
 - Keep multi-user or remote deployment out of scope until authentication, per-user data boundaries and retention/deletion controls are designed.

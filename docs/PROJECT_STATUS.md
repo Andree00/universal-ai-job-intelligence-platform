@@ -18,7 +18,7 @@
 | --- | --- |
 | Streamlit workspace, profile review, preferences and job views | `app.py`, `jobintel/dashboard.py`, `jobintel/preference_fields.py`, `jobintel/options.py` |
 | CV extraction and local evidence assessment | `jobintel/cv.py`, `jobintel/intelligence.py`, `jobintel/review.py` |
-| Public ATS adapters and manual/CSV import | `jobintel/sources.py` |
+| Automatic public-feed discovery, employer ATS boards and manual/CSV import | `jobintel/public_feeds.py`, `jobintel/himalayas.py`, `jobintel/getonboard.py`, `jobintel/sources.py` |
 | Shared discovery, scheduling, alerts and application workflow | `jobintel/service.py`, `jobintel/notifications.py`, `jobintel/cli.py` |
 | Local workspace, history, backups and erasure | `jobintel/store.py` |
 | Research exports, salary and exchange rates | `jobintel/reports.py`, `jobintel/benchmarks.py`, `jobintel/fx.py` |
@@ -41,13 +41,13 @@ Fixture-backed tests and live provider observations are separate evidence: passi
 
 - The deployment is a private local app for one Windows user, bound to `127.0.0.1` by default. Workspace data is local; backups and generated/downloaded exports are sensitive copies whose retention and deletion are owned by the user.
 - CV parsing handles text-based TXT, PDF and DOCX. Scanned PDFs, ambiguous CV lines and credential/licensing claims need human review.
-- Discovery uses configured public Greenhouse, Lever, Lever EU and Ashby board slugs, plus manual/CSV listings. It is not a general web search and does not submit job applications.
+- Automatic discovery checks the public Arbeitnow, Jobicy, Himalayas and Get on Board feeds; users can also configure Greenhouse, Lever, Lever EU and Ashby board slugs or import listings manually/by CSV. Coverage is bounded by each provider's feed and query behavior. It is not a general web search and does not submit job applications.
 - Public feeds can omit eligibility, authorization, credential and compensation evidence. A score or model suggestion is not verification of a vacancy, qualification or legal eligibility.
 - AI is disabled unless runtime configuration and user settings allow it; each request requires consent. SMTP requires an explicit opt-in and credentials. Neither service has been verified with a live paid/provider account in this release.
 
 ## Resume here
 
-The local release source is saved in Git at `refs/checkpoints/local-release`. Inspect it with `git ls-tree -r --name-only refs/checkpoints/local-release`. To recover the files separately, run `git archive --format=zip --output=local-release.zip refs/checkpoints/local-release`. The snapshot includes application code, tests, project configuration and documentation. Personal workspaces and credentials stay outside it.
+The initial release source is available at the portable `local-release` tag (commit `6b4c542fb6c29f52d1e13cf555cc6a0f8b3ee06d`). Inspect it with `git ls-tree -r --name-only local-release`. To recover the files separately, run `git archive --format=zip --output=local-release.zip local-release`. The snapshot includes application code, tests, project configuration and documentation. Personal workspaces and credentials stay outside it.
 
 The next optional provider integration check fits the developer role at medium reasoning effort. The environment supplied no weekly usage percentage.
 
