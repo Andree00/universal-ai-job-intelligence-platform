@@ -3,7 +3,9 @@
 import json
 import os
 import re
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from itertools import zip_longest
 from time import monotonic
 from urllib.parse import urlsplit
@@ -11,7 +13,9 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import sources
+from .freeserp import search_freeserp
 from .indonesia_search import EMPLOYER_BOARDS, search_indonesia
+from .listing_pages import enrich_listings
 from .marketplace_search import search_karirhub, search_loker
 from .store import canonical_url
 
@@ -21,6 +25,10 @@ _BRAVE_API = "https://api.search.brave.com/res/v1/web/search"
 _KEY_ENV = "JOBINTEL_BRAVE_SEARCH_KEY"
 _TIMEOUT = httpx.Timeout(6, connect=3)
 _DEADLINE_SECONDS = 8
+_PAGINATION_SECONDS = 25
+_BRAVE_PAGE_SIZE = 20
+_BRAVE_MAX_OFFSET = 9
+_SMART_PAGE_SIZE = 80
 _RESPONSE_LIMIT = 2 * 1024 * 1024
 _JOB_PATH = re.compile(
     r"(?:^|/)(?:jobs?|careers?|vacanc(?:y|ies)|positions?|postings?|loker|lowongan)(?:/|$)"
@@ -36,6 +44,7 @@ _BROWSE_PAGES = {
     "search",
     "search-results",
 }
+_CAREERS_PATHS = {"job-details", "jobdetail", "openings", "recruit", "recruitment", "work-with-us"}
 _GREENHOUSE_HOSTS = {"boards.greenhouse.io", "job-boards.greenhouse.io", "job-boards.eu.greenhouse.io"}
 _LEVER_HOSTS = {"jobs.lever.co", "jobs.eu.lever.co"}
 _ATS_HOSTS = (
@@ -95,12 +104,17 @@ _ARRANGEMENTS = {"remote", "hybrid"}
 _ROLE_MODIFIERS = {"assistant", "jr", "junior", "lead", "senior", "sr", "staff"}
 
 
-def _get_json(url, *, params, provider, headers=None):
+def _get_json(url, *, params, provider, headers=None, deadline=None):
     request_headers = {"Accept": "application/json", "User-Agent": "JobIntel/1.0 (public job listings)"}
-    deadline = monotonic() + _DEADLINE_SECONDS
+    now = monotonic()
+    deadline = min(deadline, now + _DEADLINE_SECONDS) if deadline is not None else now + _DEADLINE_SECONDS
+    remaining = deadline - now
+    if remaining <= 0:
+        raise sources.SourceError("timeout", f"{provider} reached its search time limit.")
+    timeout = httpx.Timeout(min(_TIMEOUT.read, remaining), connect=min(_TIMEOUT.connect, remaining))
     try:
         with httpx.stream(
-            "GET", url, params=params, headers=request_headers | (headers or {}), timeout=_TIMEOUT
+            "GET", url, params=params, headers=request_headers | (headers or {}), timeout=timeout
         ) as response:
             if response.status_code in {401, 403} or (
                 provider == "Brave Search" and response.status_code == 422
@@ -173,7 +187,7 @@ def _site_postings(search, query, limit, *, domestic=False, location_search=Fals
     keywords = _primary_terms(query)
     browse_cities = requested_places - {"indonesia"}
     options = {"location": next(iter(browse_cities))} if location_search and len(browse_cities) == 1 else {}
-    leads = search(" ".join(keywords), limit=20, **options)
+    leads = search(" ".join(keywords), limit=None, **options)
     return [
         lead
         for lead in leads
@@ -182,26 +196,60 @@ def _site_postings(search, query, limit, *, domestic=False, location_search=Fals
     ][:limit]
 
 
+def _smart_rows(board, params):
+    deadline = monotonic() + _PAGINATION_SECONDS
+    offset = 0
+    seen_ids = set()
+    while True:
+        payload = _get_json(
+            f"{_SMART_API}/{board}/postings",
+            params=params | {"offset": offset},
+            provider="SmartRecruiters",
+            deadline=deadline,
+        )
+        rows = sources._checked_rows(payload.get("content"))
+        fresh_rows = {}
+        for row in rows:
+            identifier = sources._text(row.get("id"))
+            if identifier not in seen_ids:
+                fresh_rows.setdefault(identifier, row)
+        if rows and not fresh_rows:
+            raise sources.SourceError("invalid_response", "SmartRecruiters repeated a results page.")
+        seen_ids.update(fresh_rows)
+        yield fresh_rows.values()
+        offset += len(rows)
+        total = payload.get("totalFound")
+        if not rows or (offset >= total if type(total) is int else len(rows) < _SMART_PAGE_SIZE):
+            return
+
+
 def _employer_postings(board, query, limit):
     terms = _words(query)
     requested_places = terms & _PLACE_WORDS
     requested_arrangements = terms & _ARRANGEMENTS
     primary_topics = _primary_terms(query)
-    params = {"destination": "PUBLIC", "limit": 80}
+    params = {"destination": "PUBLIC", "limit": _SMART_PAGE_SIZE}
     if requested_places:
         params["country"] = "id"
     if primary_topics:
         params["q"] = " ".join(primary_topics[:2])
     if len(requested_arrangements) == 1:
         params["locationType"] = next(iter(requested_arrangements)).upper()
-    payload = _get_json(
-        f"{_SMART_API}/{board}/postings",
-        params=params,
-        provider="SmartRecruiters",
-    )
-    keywords = set(primary_topics)
+    remaining = limit
+    for rows in _smart_rows(board, params):
+        leads = _rank_employer_page(
+            board, rows, set(primary_topics), requested_places, requested_arrangements
+        )[:remaining]
+        yield from leads
+        if remaining is not None:
+            remaining -= len(leads)
+            if not remaining:
+                return
+
+
+def _rank_employer_page(board, rows, keywords, requested_places, requested_arrangements):
     ranked = []
-    for row in sources._checked_rows(payload.get("content")):
+    for row in rows:
         title = sources._text(row.get("name"))
         identifier = sources._text(row.get("id"))
         if not title or not re.fullmatch(r"[0-9]+", identifier) or row.get("visibility") != "PUBLIC":
@@ -247,11 +295,15 @@ def _employer_postings(board, query, limit):
                 },
             )
         )
-    return [lead for _, lead in sorted(ranked, key=lambda item: item[0], reverse=True)[:limit]]
+    return [lead for _, lead in sorted(ranked, key=lambda item: item[0], reverse=True)]
 
 
 def _board_postings(employer, source, board, query, limit):
-    with sources.request_budget(max_requests=3, max_runtime_seconds=_DEADLINE_SECONDS, max_attempts=1):
+    with sources.request_budget(
+        max_requests=1 + sources._MAX_ROWS // sources._PAGE_SIZE,
+        max_runtime_seconds=_DEADLINE_SECONDS,
+        max_attempts=1,
+    ):
         jobs = sources.collect(source, board)
     terms = _words(query)
     requested_places = terms & _PLACE_WORDS
@@ -327,20 +379,46 @@ def _himalayas_postings(query, limit):
     from jobintel import himalayas
 
     terms = _primary_terms(query)
-    payload = _get_json(himalayas.SEARCH, params={"q": " ".join(terms), "page": 1}, provider="Himalayas")
-    matches = []
-    requested_places = _words(query) & _PLACE_WORDS
-    for row in sources._checked_rows(payload.get("jobs")):
-        try:
-            job = himalayas._job(row)
-        except (ValueError, TypeError):
-            continue
-        if terms and not set(terms) <= _words(job["title"]):
-            continue
-        if requested_places and not requested_places <= _indonesian_place_terms(job["location"]):
-            continue
-        matches.append(
-            {
+    query_terms = _words(query)
+    if "hybrid" in query_terms and "remote" not in query_terms:
+        return
+    requested_places = query_terms & _PLACE_WORDS
+    params = {"q": " ".join(terms)}
+    if requested_places:
+        params.update(country="ID", exclude_worldwide="true")
+    deadline = monotonic() + _PAGINATION_SECONDS
+    now = datetime.now(UTC).isoformat()
+    seen = set()
+    page = 1
+    count = 0
+    while True:
+        payload = _get_json(
+            himalayas.SEARCH,
+            params=params | {"page": page},
+            provider="Himalayas",
+            deadline=deadline,
+        )
+        rows = sources._checked_rows(payload.get("jobs"))
+        if not rows:
+            return
+        guids = {sources._text(row.get("guid")) for row in rows} - {""}
+        if guids and guids <= seen:
+            raise sources.SourceError("invalid_response", "Himalayas repeated a results page.")
+        for row in rows:
+            try:
+                job = himalayas._job(row)
+            except (ValueError, TypeError):
+                continue
+            if job["url"] in seen:
+                continue
+            seen.add(job["url"])
+            if job["deadline"] and job["deadline"] <= now:
+                continue
+            if terms and not set(terms) <= _words(job["title"]):
+                continue
+            if requested_places and not requested_places <= _indonesian_place_terms(job["location"]):
+                continue
+            yield {
                 "title": job["title"],
                 "source": "Himalayas",
                 "employer": job["employer"],
@@ -349,58 +427,97 @@ def _himalayas_postings(query, limit):
                 "snippet": job["location"],
                 "url": job["url"],
             }
+            count += 1
+            if count == limit:
+                return
+        seen.update(guids)
+        page += 1
+
+
+def _web_postings(query, key):
+    deadline = monotonic() + _PAGINATION_SECONDS
+    for offset in range(_BRAVE_MAX_OFFSET + 1):
+        payload = _get_json(
+            _BRAVE_API,
+            params={
+                "q": query,
+                "count": _BRAVE_PAGE_SIZE,
+                "offset": offset,
+                "country": "ALL",
+                "result_filter": "web",
+                "text_decorations": "false",
+            },
+            provider="Brave Search",
+            headers={"X-Subscription-Token": key},
+            deadline=deadline,
         )
-    return matches[:limit]
-
-
-def _web_postings(query, key, limit):
-    payload = _get_json(
-        _BRAVE_API,
-        params={
-            "q": f"{query} jobs",
-            "count": limit,
-            "country": "ALL",
-            "result_filter": "web",
-            "text_decorations": "false",
-        },
-        provider="Brave Search",
-        headers={"X-Subscription-Token": key},
-    )
-    items = sources._mapping(payload.get("web")).get("results", [])
-    matches = []
-    for row in sources._checked_rows(items):
-        url = sources._https_link(row.get("url"))
-        title = sources._html_text(row.get("title"))
-        if not url or not title:
-            continue
-        parsed = urlsplit(url)
-        host = (parsed.hostname or "").removeprefix("www.")
-        path = parsed.path.casefold().rstrip("/")
-        path_parts = path.strip("/").split("/")
-        job_path = _JOB_PATH.search(path)
-        if not path or _BROWSE_PAGES.intersection(path_parts):
-            continue
-        if host in _ATS_HOSTS:
-            if len(path_parts) < 2:
+        items = sources._mapping(payload.get("web")).get("results", [])
+        for row in sources._checked_rows(items):
+            url = sources._https_link(row.get("url"))
+            title = sources._html_text(row.get("title"))
+            if not url or not title:
                 continue
-        elif job_path:
-            if job_path.end() >= len(path):
-                continue
-        elif not host.startswith(("careers.", "jobs.")):
-            continue
-        matches.append(
-            {
+            host = urlsplit(url).hostname.removeprefix("www.")
+            yield {
                 "title": title,
                 "url": url,
                 "source": _BOARD_NAMES.get(host, host),
                 "snippet": sources._html_text(row.get("description"))[:500],
             }
-        )
-    return matches
+        if sources._mapping(payload.get("query")).get("more_results_available") is not True:
+            return
+    raise sources.SourceError("result_limit", "Brave Search reached its maximum number of pages.")
+
+
+def _looks_like_listing(url):
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").removeprefix("www.")
+    path = parsed.path.casefold().rstrip("/")
+    path_parts = path.strip("/").split("/")
+    if not path or _BROWSE_PAGES.intersection(path_parts):
+        return False
+    if host in _ATS_HOSTS:
+        return len(path_parts) >= 2
+    if job_path := _JOB_PATH.search(path):
+        return job_path.end() < len(path)
+    return host.startswith(("careers.", "jobs."))
+
+
+def _listing_candidates(leads, query, *, local):
+    keywords = set(_primary_terms(query))
+    unique = {}
+    for lead in leads:
+        if url := sources._https_link(lead.get("url")):
+            parts = urlsplit(url).path.casefold().strip("/").split("/")
+            detail_page = bool(parts[-1] and parts[-1] not in _BROWSE_PAGES)
+            if _looks_like_listing(url) or (
+                detail_page and (_CAREERS_PATHS.intersection(parts[:-1]) or keywords & _words(lead["title"]))
+            ):
+                unique.setdefault(_listing_identity(url), lead)
+    terms = _words(query)
+    requested_places = terms & _PLACE_WORDS
+    requested_arrangements = terms & _ARRANGEMENTS
+    results = []
+    for lead in enrich_listings(list(unique.values())):
+        verified = lead.get("verification") == "Public JobPosting"
+        if local and (
+            not verified
+            or not requested_places <= _indonesian_place_terms(lead.get("location", ""))
+            or (
+                requested_arrangements
+                and lead.get("arrangement", "").casefold() not in requested_arrangements
+            )
+        ):
+            continue
+        if verified or _looks_like_listing(lead["url"]):
+            results.append(lead)
+    return results
 
 
 def _listing_identity(url):
     parsed = urlsplit(url)
+    if parsed.hostname == "dealls.com" and parsed.path.startswith("/en/loker/"):
+        return canonical_url(parsed._replace(path=parsed.path.removeprefix("/en")).geturl())
     if parsed.hostname == "jobs.smartrecruiters.com":
         posting = re.match(r"^/([^/]+)/([0-9]+)(?:[-/]|$)", parsed.path)
         if posting:
@@ -416,46 +533,87 @@ def _listing_identity(url):
     return canonical_url(url)
 
 
-def search_jobs(query: str, *, limit: int = 20, local: bool = False) -> list[dict[str, str]]:
-    """Return ranked search leads with source links for a user-entered query."""
+def _run_provider(search, *args, **kwargs):
+    leads = []
+    try:
+        leads.extend(search(*args, **kwargs))
+    except sources.SourceError as error:
+        return leads, error
+    return leads, None
+
+
+def _run_web_provider(query, key, *, local):
+    if key:
+        web_query = f"{query} jobs" if len(query.split()) < 75 else query
+        leads, error = _run_provider(_web_postings, web_query, key)
+    else:
+        leads, error = _run_provider(search_freeserp, query, get_json=_get_json)
+    return _listing_candidates(leads, query, local=local), error
+
+
+def search_jobs(
+    query: str,
+    *,
+    limit: int | None = None,
+    local: bool = False,
+    on_error: Callable[[str, sources.SourceError], None] | None = None,
+) -> list[dict[str, str]]:
+    """Return ranked leads for a query and optionally report incomplete provider searches."""
     query = " ".join(query.split()) if isinstance(query, str) else ""
     if not _words(query) or len(query) > 500 or len(query.split()) > 74:
         raise sources.SourceError("validation", "Enter a job search with up to 500 characters and 74 words.")
-    if type(limit) is not int or not 1 <= limit <= 20:
-        raise ValueError("Choose one to twenty search results.")
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError("Choose a positive search result limit.")
     if local and "indonesia" not in _words(query):
         query += " Indonesia"
     key = os.getenv(_KEY_ENV, "").strip()
-    errors = []
+    first_error = None
     groups = []
-    with ThreadPoolExecutor(max_workers=len(_SMART_BOARDS) + len(EMPLOYER_BOARDS) + 4) as pool:
+    web_provider = "Brave Search" if key else "FreeSerp"
+    with ThreadPoolExecutor(max_workers=len(_SMART_BOARDS) + len(EMPLOYER_BOARDS) + 6) as pool:
         requests = [
-            pool.submit(_marketplace_postings, query, limit),
-            pool.submit(_ajaib_postings, query, limit),
-            pool.submit(_himalayas_postings, query, limit),
-            pool.submit(_site_postings, search_loker, query, limit, location_search=True),
-            pool.submit(_site_postings, search_karirhub, query, limit, domestic=True),
+            ("Dealls", pool.submit(_run_provider, _marketplace_postings, query, limit)),
+            ("Ajaib", pool.submit(_run_provider, _ajaib_postings, query, limit)),
+            ("Himalayas", pool.submit(_run_provider, _himalayas_postings, query, limit)),
+            (
+                "Loker.id",
+                pool.submit(_run_provider, _site_postings, search_loker, query, limit, location_search=True),
+            ),
+            (
+                "Karirhub",
+                pool.submit(_run_provider, _site_postings, search_karirhub, query, limit, domestic=True),
+            ),
+            (web_provider, pool.submit(_run_web_provider, query, key, local=local)),
         ]
-        if key and not local:
-            requests.append(pool.submit(_web_postings, query, key, limit))
-        requests.extend(pool.submit(_employer_postings, board, query, limit) for board in _SMART_BOARDS)
         requests.extend(
-            pool.submit(_board_postings, employer, source, board, query, limit)
+            (
+                f"SmartRecruiters ({board})",
+                pool.submit(_run_provider, _employer_postings, board, query, limit),
+            )
+            for board in _SMART_BOARDS
+        )
+        requests.extend(
+            (employer, pool.submit(_run_provider, _board_postings, employer, source, board, query, limit))
             for employer, source, board in EMPLOYER_BOARDS
         )
-        for request in requests:
-            try:
-                groups.append(request.result())
-            except sources.SourceError as error:
-                errors.append(error)
+        for provider, request in requests:
+            leads, error = request.result()
+            if error is not None:
+                first_error = first_error or error
+                if on_error is not None:
+                    on_error(provider, error)
+            if error is None or leads:
+                groups.append(leads)
     if not groups:
         raise sources.SourceError(
-            errors[0].kind, "Public job search is temporarily unavailable."
-        ) from errors[0]
+            first_error.kind, "Public job search is temporarily unavailable."
+        ) from first_error
     leads = {}
     for row in zip_longest(*groups):
         for lead in filter(None, row):
-            key = _listing_identity(lead["url"])
+            key = _listing_identity(
+                lead.get("source_url", lead["url"]) if lead.get("verification") else lead["url"]
+            )
             previous = leads.get(key, {})
             leads[key] = previous | lead if lead["source"] in sources.SOURCES else lead | previous
     results = list(leads.values())

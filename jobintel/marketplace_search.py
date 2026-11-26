@@ -146,9 +146,9 @@ class _KarirhubCards(_Cards):
             self.store_card()
 
 
-def search_loker(query: str, *, location: str = "", limit: int = 10) -> list[dict[str, str]]:
+def search_loker(query: str, *, location: str = "", limit: int | None = 10) -> list[dict[str, str]]:
     """Read individual vacancy links from the first public Loker.id search page."""
-    if limit <= 0:
+    if limit is not None and limit <= 0:
         return []
     query = query.strip()
     slug = "-".join(location.casefold().split())
@@ -172,10 +172,10 @@ def search_loker(query: str, *, location: str = "", limit: int = 10) -> list[dic
     return list(cards.leads.values())[:limit]
 
 
-def search_karirhub(query: str, *, limit: int = 10) -> list[dict[str, str]]:
+def search_karirhub(query: str, *, limit: int | None = 10) -> list[dict[str, str]]:
     """Match keywords against two pages of recent public Karirhub vacancies."""
     terms = set(_WORD.findall(query.casefold()))
-    if limit <= 0:
+    if limit is not None and limit <= 0:
         return []
     deadline = monotonic() + _TIMEOUT
     leads = {}
@@ -194,6 +194,6 @@ def search_karirhub(query: str, *, limit: int = 10) -> list[dict[str, str]]:
             searchable = f"{lead['title']} {lead.get('employer', '')}".casefold()
             if terms <= set(_WORD.findall(searchable)):
                 leads.setdefault(url, lead)
-        if len(leads) >= limit:
+        if limit is not None and len(leads) >= limit:
             break
     return list(leads.values())[:limit]

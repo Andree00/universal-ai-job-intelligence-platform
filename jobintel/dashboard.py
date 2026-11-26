@@ -212,7 +212,7 @@ def _go(page, label, key):
 
 def _web_search(store):
     st.subheader("Search across job sites")
-    st.caption("Search Dealls, Loker.id, Karirhub, Himalayas and employer careers in one step.")
+    st.caption("Search job boards, employer careers and web results in one step.")
     with st.form("web_job_search", border=False):
         query = st.text_input(
             "Job title, keywords or location",
@@ -220,7 +220,7 @@ def _web_search(store):
             placeholder="e.g. data analyst Jakarta",
             key="web_job_query_input",
             max_chars=500,
-            help="Dealls, Loker.id, SmartRecruiters and any configured web search provider receive search terms. "
+            help="Search terms are sent to FreeSerp (or Brave if configured), Dealls, Loker.id, Himalayas and SmartRecruiters. "
             "The app matches Karirhub, Lever and Greenhouse listings on this computer.",
         )
         local = st.checkbox(
@@ -241,11 +241,17 @@ def _web_search(store):
         if not query:
             st.error("Enter a job title, keyword or location.")
             return
+        failures = []
         with st.spinner("Searching job sites…"):
             try:
-                st.session_state.web_job_results = search_jobs(query, local=local)
+                st.session_state.web_job_results = search_jobs(
+                    query,
+                    local=local,
+                    on_error=lambda provider, error: failures.append(f"{provider}: {error}"),
+                )
             except SourceError as exc:
                 st.session_state.web_job_error = str(exc)
+        st.session_state.web_job_warnings = failures
     results = st.session_state.get("web_job_results")
     error = st.session_state.get("web_job_error")
     if error is not None:
@@ -259,6 +265,8 @@ def _web_search(store):
             st.info("No listing links were found. Try a shorter job title or a broader location.")
     elif results:
         _web_search_results(store, results)
+    if warnings := st.session_state.get("web_job_warnings"):
+        st.warning("Some sources could not be fully searched: " + "; ".join(warnings))
     previous_query = st.session_state.get("web_job_query")
     if previous_query:
         keywords = urlencode({"keywords": "-".join(previous_query.lower().split())})
@@ -275,7 +283,9 @@ def _web_search_results(store, results):
                 "Source": row["source"],
                 "Employer": row.get("employer") or "",
                 "Location": row.get("location") or "",
-                "Preview": row["snippet"],
+                "Preview": row.get("snippet", ""),
+                "Page status": row.get("page_status", ""),
+                "Posted": row.get("posted_at", ""),
             }
             for row in results
         ],

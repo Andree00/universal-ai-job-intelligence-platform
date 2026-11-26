@@ -44,7 +44,7 @@ def test_search_job_sites_on_overview_and_save_reviewed_listing(app, monkeypatch
     calls = []
     links = ["https://www.linkedin.com/jobs/view/12345/", "https://id.jobstreet.com/job/98765"]
 
-    def search(query, *, local):
+    def search(query, *, local, on_error=None):
         calls.append((query, local))
         return [
             {"title": "Data Analyst", "source": "LinkedIn Jobs", "url": links[0], "snippet": "Jakarta"},
@@ -79,7 +79,7 @@ def test_search_job_sites_on_overview_and_save_reviewed_listing(app, monkeypatch
 
 
 def test_search_job_sites_replaces_results_with_empty_or_unavailable_state(app, monkeypatch):
-    def search(query, *, local):
+    def search(query, *, local, on_error=None):
         if query == "analyst":
             return [
                 {"title": "Analyst", "source": "Glints", "url": "https://glints.com/job/1", "snippet": ""}
@@ -106,7 +106,7 @@ def test_search_job_sites_replaces_results_with_empty_or_unavailable_state(app, 
 def test_local_indonesia_search_persists_on_overview_and_can_be_cleared(app, monkeypatch):
     calls = []
 
-    def search(query, *, local):
+    def search(query, *, local, on_error=None):
         calls.append((query, local))
         if local:
             return []

@@ -76,10 +76,10 @@ class _DeallsResults(HTMLParser):
                     self._card["location"] = match[2]
 
 
-def search_indonesia(query: str, *, timeout: float = 15, limit: int = 10) -> list[dict[str, str]]:
+def search_indonesia(query: str, *, timeout: float = 15, limit: int | None = 10) -> list[dict[str, str]]:
     """Fetch the first public Dealls result page for a role or skill term."""
     query = query.strip()
-    if not query or limit <= 0:
+    if not query or (limit is not None and limit <= 0):
         return []
     if not isfinite(timeout) or timeout <= 0:
         raise ValueError("The search timeout must be positive and finite.")

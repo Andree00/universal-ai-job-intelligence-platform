@@ -11,6 +11,8 @@ def offline_marketplace_searches(monkeypatch):
     monkeypatch.setattr(web_search, "_himalayas_postings", lambda *args, **kwargs: [])
     monkeypatch.setattr(web_search, "search_loker", lambda *args, **kwargs: [])
     monkeypatch.setattr(web_search, "search_karirhub", lambda *args, **kwargs: [])
+    monkeypatch.setattr(web_search, "search_freeserp", lambda *args, **kwargs: [])
+    monkeypatch.setattr(web_search, "enrich_listings", lambda leads: leads)
 
 
 def _posting(identifier, title, *, city, country="id", remote=False, visibility="PUBLIC"):
@@ -40,7 +42,7 @@ def test_search_combines_marketplace_and_employer_results(monkeypatch):
         assert limit == 10
         return [marketplace, {**marketplace, "location": "Surabaya"}]
 
-    def get_json(url, *, params, provider):
+    def get_json(url, *, params, provider, **kwargs):
         assert "/ExampleCompany/postings" in url
         assert provider == "SmartRecruiters"
         assert params["destination"] == "PUBLIC"
@@ -66,7 +68,7 @@ def test_search_combines_marketplace_and_employer_results(monkeypatch):
 
 
 def test_remote_employer_search_uses_worldwide_boards_and_public_remote_evidence(monkeypatch):
-    def get_json(url, *, params, provider):
+    def get_json(url, *, params, provider, **kwargs):
         assert "country" not in params
         assert params["locationType"] == "REMOTE"
         return {
@@ -77,7 +79,7 @@ def test_remote_employer_search_uses_worldwide_boards_and_public_remote_evidence
         }
 
     monkeypatch.setattr(web_search, "_get_json", get_json)
-    results = web_search._employer_postings("ExampleCompany", "remote software engineer worldwide", 10)
+    results = list(web_search._employer_postings("ExampleCompany", "remote software engineer worldwide", 10))
     assert [result["location"] for result in results] == ["Toronto, CA"]
     assert results[0]["arrangement"] == "Remote"
 
@@ -90,7 +92,7 @@ def test_configured_web_index_keeps_listing_links_and_deduplicates_employer_resu
     glints = "https://glints.com/id/en/opportunities/jobs/backend-engineer/abcd1234"
     smart = "https://jobs.smartrecruiters.com/ExampleCompany/101-backend-developer"
 
-    def get_json(url, *, params, provider, headers=None):
+    def get_json(url, *, params, provider, headers=None, **kwargs):
         if provider == "SmartRecruiters":
             return {"content": [_posting("101", "Backend Developer", city="Jakarta")]}
         assert params["q"] == "backend Jakarta jobs"
@@ -125,7 +127,7 @@ def test_search_uses_indonesia_employer_boards_without_setup(monkeypatch):
 
     def collect(source, board):
         budget = sources._RUN_BUDGET.get()
-        assert budget.max_requests == 3
+        assert budget.max_requests == 1 + sources._MAX_ROWS // sources._PAGE_SIZE
         assert budget.max_attempts == 1
         assert 0 < budget.deadline - web_search.monotonic() <= web_search._DEADLINE_SECONDS
         board_requests.append((source, board))
@@ -257,6 +259,7 @@ def test_search_handles_partial_and_total_provider_failures(monkeypatch):
     monkeypatch.setattr(web_search, "_get_json", unavailable)
     monkeypatch.setattr(web_search, "_ajaib_postings", unavailable)
     monkeypatch.setattr(web_search, "_himalayas_postings", unavailable)
+    monkeypatch.setattr(web_search, "search_freeserp", unavailable)
     with pytest.raises(SourceError, match="temporarily unavailable"):
         web_search.search_jobs("backend")
 
@@ -265,3 +268,90 @@ def test_search_handles_partial_and_total_provider_failures(monkeypatch):
 def test_search_validates_queries_before_network_requests(query):
     with pytest.raises(SourceError, match="Enter a job search"):
         web_search.search_jobs(query)
+
+
+def test_search_returns_later_web_pages_and_reports_incomplete_results(monkeypatch):
+    monkeypatch.setenv(web_search._KEY_ENV, "test-key")
+    monkeypatch.setattr(web_search, "_SMART_BOARDS", ())
+    monkeypatch.setattr(web_search, "EMPLOYER_BOARDS", ())
+    monkeypatch.setattr(web_search, "search_indonesia", lambda query, limit: [])
+    offsets = []
+    inspected = []
+    failures = []
+
+    def get_json(url, *, params, provider, **kwargs):
+        assert provider == "Brave Search"
+        assert params["count"] == 20
+        offsets.append(params["offset"])
+        if params["offset"] == 2:
+            raise SourceError("rate_limited", "Rate limited.")
+        ids = range(20) if params["offset"] == 0 else range(19, 27)
+        return {
+            "query": {"more_results_available": True},
+            "web": {
+                "results": [
+                    {"url": f"https://example.com/jobs/{identity}", "title": f"Engineer {identity}"}
+                    for identity in ids
+                ],
+            },
+        }
+
+    def enrich(leads):
+        inspected.extend(leads)
+        return [{**lead, "employer": "Page Employer"} for lead in leads]
+
+    monkeypatch.setattr(web_search, "_get_json", get_json)
+    monkeypatch.setattr(web_search, "enrich_listings", enrich)
+    results = web_search.search_jobs(
+        "engineer", on_error=lambda provider, error: failures.append((provider, error.kind))
+    )
+    assert offsets == [0, 1, 2]
+    assert len(results) == len(inspected) == 27
+    assert results[-1]["employer"] == "Page Employer"
+    assert failures == [("Brave Search", "rate_limited")]
+
+
+def test_keyless_search_uses_verified_listing_evidence_for_local_matches(monkeypatch):
+    monkeypatch.delenv(web_search._KEY_ENV, raising=False)
+    monkeypatch.setattr(web_search, "_SMART_BOARDS", ())
+    monkeypatch.setattr(web_search, "EMPLOYER_BOARDS", ())
+    monkeypatch.setattr(web_search, "search_indonesia", lambda query, limit: [])
+    verified = {
+        "url": "https://example.com/work-with-us/abc",
+        "title": "Search title",
+        "source": "example.com",
+    }
+    unverified = {"url": "https://example.com/jobs/xyz", "title": "Unverified", "source": "example.com"}
+    overseas = {"url": "https://example.com/jobs/overseas", "title": "Overseas", "source": "example.com"}
+
+    def search(query, *, get_json):
+        assert query == "engineer Indonesia"
+        return [verified, unverified, overseas]
+
+    def enrich(leads):
+        assert leads == [verified, unverified, overseas]
+        return [
+            {**verified, "title": "Page title", "location": "Jakarta", "verification": "Public JobPosting"},
+            {**unverified, "location": "Jakarta"},
+            {**overseas, "location": "Singapore", "verification": "Public JobPosting"},
+        ]
+
+    monkeypatch.setattr(web_search, "search_freeserp", search)
+    monkeypatch.setattr(web_search, "enrich_listings", enrich)
+    leads = web_search.search_jobs("engineer", local=True)
+    assert [(lead["url"], lead["title"]) for lead in leads] == [(verified["url"], "Page title")]
+
+
+def test_smartrecruiters_uses_total_and_deduplicates_overlapping_pages(monkeypatch):
+    offsets = []
+
+    def get_json(url, *, params, provider, **kwargs):
+        offset = params["offset"]
+        offsets.append(offset)
+        identities = {0: ["1", "2"], 2: ["2", "3"]}[offset]
+        return {"content": [_posting(i, "Engineer", city="Jakarta") for i in identities], "totalFound": 4}
+
+    monkeypatch.setattr(web_search, "_get_json", get_json)
+    results = list(web_search._employer_postings("Example", "engineer", None))
+    assert offsets == [0, 2]
+    assert [lead["url"].rsplit("/", 1)[-1] for lead in results] == ["1", "2", "3"]
