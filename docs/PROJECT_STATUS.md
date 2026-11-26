@@ -1,5 +1,11 @@
 # Project status
 
+## Fresh checkout verification · 2026-11-26
+
+- Python 3.12.14 passed all 68 tests, Ruff lint and formatting, and the dependency check. The dashboard returned a healthy response on loopback port 8501.
+- A clean-start UI test exceeded its original three-second render timeout once. The workspace UI tests now use the bundled currency catalog and allow ten seconds per render. The precise cause of the initial timeout was not established.
+- Live AI and SMTP verification still requires user-provided test configuration and opt-in.
+
 ## CV-first discovery update · 2026-11-26
 
 - Upload or paste a résumé in CV Profile and choose **Save CV**. The saved version becomes active immediately. Both structured fields and literal professional phrases can guide a search. A profile name, preferences and employer boards are optional.

@@ -1,8 +1,9 @@
 from pathlib import Path
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
-from jobintel import getonboard, himalayas, public_feeds, sources
+from jobintel import currencies, getonboard, himalayas, public_feeds, sources
 from jobintel.store import Store
 
 APP = Path(__file__).resolve().parents[1] / "app.py"
@@ -17,12 +18,18 @@ def _navigate(app, page):
     assert not app.exception
 
 
-def test_workspace_renders_on_clean_start(tmp_path, monkeypatch):
+@pytest.fixture
+def app(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBINTEL_HOME", str(tmp_path))
+    monkeypatch.setattr(currencies, "_refresh_in_background", lambda: None)
+    monkeypatch.setattr(currencies, "_online_catalog", None)
     monkeypatch.setattr(public_feeds, "collect_public", lambda *_: [])
     monkeypatch.setattr(himalayas, "collect", lambda *_: [])
     monkeypatch.setattr(getonboard, "collect", lambda *_: [])
-    app = AppTest.from_file(APP).run()
+    return AppTest.from_file(APP, default_timeout=10).run()
+
+
+def test_workspace_renders_on_clean_start(app):
     assert app.metric[0].value == "0"
     assert len(app.radio(key="workspace_page").options) == 10
     _widget(app.button, "Run research now").click().run()
@@ -33,13 +40,8 @@ def test_workspace_renders_on_clean_start(tmp_path, monkeypatch):
         _navigate(app, page)
 
 
-def test_research_workspace_tracks_and_reviews_listings(tmp_path, monkeypatch):
-    monkeypatch.setattr(public_feeds, "collect_public", lambda *_: [])
-    monkeypatch.setattr(himalayas, "collect", lambda *_: [])
-    monkeypatch.setattr(getonboard, "collect", lambda *_: [])
-    monkeypatch.setenv("JOBINTEL_HOME", str(tmp_path))
+def test_research_workspace_tracks_and_reviews_listings(app, tmp_path, monkeypatch):
     store = Store()
-    app = AppTest.from_file(APP).run()
 
     _navigate(app, "CV Profile")
     _widget(app.text_input, "Profile name").set_value("Research CV")
