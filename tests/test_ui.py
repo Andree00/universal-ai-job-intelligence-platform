@@ -93,6 +93,41 @@ def test_browse_job_boards_without_running_aggregate(app, monkeypatch):
     assert "On Glints, select Indonesia" in " ".join(item.value for item in app.caption)
 
 
+def test_saved_pages_join_overview_results_and_can_be_reviewed(app, monkeypatch):
+    existing = {"title": "Backend engineer", "url": "https://id.jobstreet.com/job/123", "source": "Jobstreet"}
+    monkeypatch.setattr(dashboard, "search_jobs", lambda *a, **kw: [existing])
+    _widget(app.text_input, "Job title or keywords").set_value("backend")
+    _widget(app.button, "Search job sites").click().run()
+    page = (
+        b'<a href="https://id.jobstreet.com/job/123?ref=test">Duplicate</a>'
+        b'<a href="https://www.linkedin.com/jobs/view/456/">Backend developer</a>'
+    )
+    app.file_uploader[0].set_value([("jobs.html", page, "text/html")])
+    _widget(app.button, "Add to search results").click().run()
+    assert not app.exception
+    assert app.dataframe[0].value["Listing"].tolist() == ["Backend engineer", "Backend developer"]
+    _widget(app.selectbox, "Choose a listing").select_index(1).run()
+    assert _widget(app.text_input, "Original listing URL").value.rstrip("/").endswith("/view/456")
+    assert not Store().jobs()
+
+
+def test_saved_detail_respects_location_filter_in_browse_mode(app):
+    _widget(app.text_input, "Search location").set_value("Jakarta")
+    _widget(app.checkbox, "Local Indonesia").set_value(True)
+    _widget(app.button, "Browse directly on job boards").click().run()
+    html = (
+        b'<script type="application/ld+json">{"@type":"JobPosting","title":"Engineer",'
+        b'"url":"https://id.jobstreet.com/job/321","jobLocation":{"address":{'
+        b'"addressLocality":"Jakarta","addressCountry":"ID"}}}</script>'
+        b'<a href="https://id.jobstreet.com/job/322">Unknown location</a>'
+    )
+    app.file_uploader[0].set_value([("engineer.html", html, "text/html")])
+    _widget(app.button, "Add to search results").click().run()
+    assert not app.exception
+    assert app.dataframe[0].value["Listing"].tolist() == ["Engineer"]
+    assert "Jakarta" in app.dataframe[0].value["Location"][0]
+
+
 def test_overview_pages_results_and_saves_the_listing_from_the_current_page(app, monkeypatch):
     queries = []
 

@@ -89,7 +89,11 @@ class _SavedPage(listing_pages._StructuredData):
             if tag not in _VOID:
                 self.hidden_tags.append(tag)
             return
-        if tag in {"form", "template", "noscript", "style"} or "hidden" in attrs:
+        if (
+            tag in {"form", "template", "noscript", "style"}
+            or "hidden" in attrs
+            or attrs.get("aria-hidden") == "true"
+        ):
             if tag not in _VOID:
                 self.hidden_tags.append(tag)
             return
@@ -102,7 +106,7 @@ class _SavedPage(listing_pages._StructuredData):
         elif tag == "meta" and attrs.get("property") == "og:url":
             self.page_urls.append(attrs.get("content") or "")
         elif tag == "a":
-            self.anchor = (href, [])
+            self.anchor = (href, [], attrs.get("aria-label") or attrs.get("title") or "")
         elif tag == "h1":
             self.in_heading = True
 
@@ -125,7 +129,9 @@ class _SavedPage(listing_pages._StructuredData):
             return
         super().handle_endtag(tag)
         if tag == "a" and self.anchor:
-            self.anchors.append(self.anchor)
+            href, parts, fallback = self.anchor
+            if not href.startswith(("#", "?")):
+                self.anchors.append((href, parts if _label(parts) else [fallback]))
             self.anchor = None
         elif tag == "h1":
             self.in_heading = False
@@ -145,7 +151,8 @@ def parse_saved_page(content, original_url=""):
         page.close()
     except (ValueError, AssertionError) as exc:
         raise ValueError("This file could not be read as HTML.") from exc
-    origin = next((url for url in [*page.page_urls, original_url, *page.bases] if _site_url("", url)), "")
+    origins = [url for url in [*page.page_urls, original_url, *page.bases] if _site_url("", url)]
+    origin = next((url for url in origins if _listing("", url)), next(iter(origins), ""))
     base = next((url for url in page.bases if _site_url("", url)), origin)
     rows = {}
     for href, parts in [(origin, page.heading), *page.anchors]:
@@ -169,7 +176,9 @@ def parse_saved_page(content, original_url=""):
             details = listing_pages._details(job, url)
             if details.get("page_status") != "Expired":
                 details["page_status"] = "Saved JobPosting"
-            rows[source, job_id] = dict(url=url, source=source, **details)
+            details["verification"] = "Saved JobPosting"
+            previous = rows.get((source, job_id), {})
+            rows[source, job_id] = previous | dict(url=url, source=source, **details)
     return list(rows.values())
 
 
@@ -177,11 +186,18 @@ def merge_saved_listings(existing, imported):
     """Merge data across pages and search results, preserving the original order."""
     rows = {}
     for row in [*existing, *imported]:
-        listing = _listing("", row["url"])
+        listing = _listing("", row["url"]) or _listing("", row.get("source_url") or "")
         key = listing[:2] if listing else row["url"]
-        previous = rows.get(key, {})
-        if previous and row.get("page_status") == "Saved page":
-            rows[key] = row | previous
-        else:
-            rows[key] = previous | row
+        if key not in rows:
+            rows[key] = dict(row)
+            continue
+        previous = rows[key]
+        preferred, other = row, previous
+        if row.get("page_status") == "Saved page" or (
+            previous.get("verification") and not row.get("verification")
+        ):
+            preferred, other = previous, row
+        rows[key] = other | {
+            key: value for key, value in preferred.items() if value is not None and value != ""
+        }
     return list(rows.values())

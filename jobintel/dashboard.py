@@ -21,10 +21,11 @@ from jobintel.intelligence import DEFAULT_WEIGHTS, assess, generate_queries, mat
 from jobintel.options import render_options
 from jobintel.reports import csv_bytes, csv_zip, report_groups, xlsx_bytes
 from jobintel.review import render_review
+from jobintel.saved_pages import merge_saved_listings, parse_saved_page
 from jobintel.service import PUBLIC_SOURCES, discover, import_jobs
 from jobintel.sources import SOURCES, SourceError
 from jobintel.store import ARRANGEMENTS, LIFECYCLES, STATUSES
-from jobintel.web_search import search_jobs
+from jobintel.web_search import _location_matches, search_jobs
 
 _INDONESIA_SEARCH_LINKS = {
     "LinkedIn Jobs": "https://www.linkedin.com/jobs/search/?location=Indonesia",
@@ -239,6 +240,50 @@ def _browse_job_boards(query, location, local):
         st.caption(f"On Glints, select {place} in the location filter.")
 
 
+def _import_browser_pages():
+    with st.expander("Add listings from saved job-board pages"):
+        st.caption(
+            "Save a results page or individual listing as HTML in your browser, then add it here. "
+            "Only listings present in the saved file can be read. Individual listings often include more location details."
+        )
+        with st.form("saved_job_pages", clear_on_submit=True):
+            uploads = st.file_uploader("Saved HTML pages", type=["html", "htm"], accept_multiple_files=True)
+            origin = st.text_input(
+                "Original page URL (optional)",
+                help="Use for relative links when a file lacks its original address.",
+            )
+            submitted = st.form_submit_button("Add to search results")
+        if not submitted:
+            return
+        if not uploads:
+            st.info("Choose a saved HTML page first.")
+            return
+        existing = st.session_state.get("web_job_results", [])
+        imported = []
+        for upload in uploads:
+            try:
+                imported.extend(parse_saved_page(upload.getvalue(), origin.strip()))
+            except ValueError as exc:
+                st.warning(f"{upload.name}: {exc}")
+        if not imported:
+            st.info("No supported vacancy links were found in these files.")
+            return
+        location = st.session_state.get("web_job_location", "")
+        local = st.session_state.get("web_job_local", False)
+        if location or local:
+            imported = [
+                row for row in imported if _location_matches(row.get("location", ""), location, local=local)
+            ]
+            st.caption(
+                "The current location filters exclude saved listings without a matching work location."
+            )
+        rows = merge_saved_listings(existing, imported)
+        st.session_state.web_job_results = rows
+        st.session_state.pop("web_job_import", None)
+        _reset_web_search_page()
+        st.info(f"{len(imported):,} matching entries read. The table now contains {len(rows):,} listings.")
+
+
 def _web_search(store):
     st.subheader("Search across job sites")
     st.caption("Search job boards, employer careers and web results in one step.")
@@ -298,11 +343,12 @@ def _web_search(store):
             except SourceError as exc:
                 st.session_state.web_job_error = str(exc)
         st.session_state.web_job_warnings = failures
+    _import_browser_pages()
     results = st.session_state.get("web_job_results")
     error = st.session_state.get("web_job_error")
     if error is not None:
         st.error(error)
-    elif results == []:
+    if results == [] and error is None:
         if st.session_state.get("web_job_location"):
             st.info("No listings matched your search location. Try a nearby city or broader region.")
         elif st.session_state.get("web_job_local"):
@@ -955,7 +1001,7 @@ def _manual_job(store, *, lead=None, result_key="import_result"):
         url = st.text_input("Original listing URL", value=lead.get("url", ""), placeholder="https://")
         location = left.text_input("Location", value=lead.get("location") or "")
         arrangement = right.selectbox("Arrangement", ("Unknown", "Remote", "Hybrid", "Onsite"))
-        description = st.text_area("Job description")
+        description = st.text_area("Job description", value=lead.get("description") or "")
         if st.form_submit_button("Add listing"):
             example = io.StringIO()
             writer = csv.writer(example)
